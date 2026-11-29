@@ -50,8 +50,10 @@ def test_payload_from_head_is_the_torch_ext_package():
         meta = json.loads(payload[f"build/{variant}/metadata.json"])
         assert meta["name"] == "szl-block-kv" and meta["version"] == 1
         assert meta["backend"] == {"type": "cpu"}
-        assert set(meta["digest"]["files"]) == {f"szl_block_kv/{rel}" for rel in source}
-    assert not any(p.startswith("build/") and p.count("/") == 2 and p.endswith(".py") for p in payload)
+        assert set(meta["digest"]["files"]) == {"__init__.py"} | {f"szl_block_kv/{rel}" for rel in source}
+    assert {p for p in payload if p.startswith("build/") and p.count("/") == 2 and p.endswith(".py")} == {
+        f"build/{variant}/__init__.py" for variant in kp.VARIANTS
+    }
     readme = payload["README.md"].decode("utf-8")
     kp.lint_card(cfg, readme, "CARD.md", require_usage=True)
     binding = json.loads(payload[kp.BINDING_PATH])
