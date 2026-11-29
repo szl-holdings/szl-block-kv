@@ -116,6 +116,33 @@ class Fixture(unittest.TestCase):
 
 
 class BuildTests(Fixture):
+    def test_version_remains_available_without_altering_explicit_exports(self):
+        self.write({"torch-ext/szl_demo/__init__.py":
+                    b"__version__ = '1.2.3'\n__all__ = []\n"})
+        rev = self.commit_all("package with conventional version outside explicit exports")
+        payload = kp.build_payload(self.cfg(), self.src, rev)
+        for variant in kp.VARIANTS:
+            prefix = f"build/{variant}/"
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for rel, data in payload.items():
+                    if rel.startswith(prefix):
+                        dest = root / rel[len(prefix):]
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(data)
+                module_id = json.loads((root / "metadata.json").read_bytes())["id"]
+                spec = importlib.util.spec_from_file_location(module_id, root / "__init__.py")
+                module = importlib.util.module_from_spec(spec)
+                sys.modules[module_id] = module
+                try:
+                    spec.loader.exec_module(module)
+                    self.assertEqual(module.__version__, "1.2.3")
+                    self.assertEqual(module.__all__, [])
+                finally:
+                    for name in list(sys.modules):
+                        if name == module_id or name.startswith(module_id + "."):
+                            sys.modules.pop(name)
+
     def test_historical_layout_and_exact_loader_paths(self):
         legacy = config()
         del legacy["variant_entrypoint"]

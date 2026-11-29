@@ -464,6 +464,8 @@ def build_payload(cfg: KernelConfig, repo_root: Path, commit: str) -> dict[str, 
             "if __all__ is None:\n"
             "    __all__ = [name for name in vars(_implementation) if not name.startswith('_')]\n"
             "globals().update({name: getattr(_implementation, name) for name in __all__})\n"
+            "if hasattr(_implementation, '__version__'):\n"
+            "    __version__ = _implementation.__version__\n"
         ).encode("utf-8")
         for files in per_variant.values():
             files["__init__.py"] = root_entry
