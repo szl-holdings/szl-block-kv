@@ -83,7 +83,7 @@ def test_flex_score_mod_matches_dense_reference():
     q, k, v, cache, tables, lens = _fixture(seed=2)
     t = q.shape[2]
     y = flex_paged_attn(q, cache, tables, lens, score_mod=linear_decay_bias)
-    dist = torch.arange(t)[None, :].to(torch.float32) - torch.arange(t)[:, None].to(torch.float32)
+    dist = torch.arange(t)[:, None].to(torch.float32) - torch.arange(t)[None, :].to(torch.float32)
     bias = -0.05 * (dist + (t - 1))
     ref = _dense_reference(q, k, v, t, q.shape[3], bias=bias)
     assert torch.allclose(y, ref, atol=1e-5, rtol=1e-5)
@@ -106,7 +106,7 @@ def test_flex_mask_plus_score_mod_matches_dense_reference():
     bs_m = 4
     mask = BlockMask(kv_indices=torch.tensor([[0, 2, -1, -1]]), kv_num_blocks=torch.tensor([2]), BLOCK_SIZE=bs_m)
     y = flex_paged_attn(q, cache, tables, lens, block_mask=mask, score_mod=linear_decay_bias)
-    dist = torch.arange(t)[None, :].to(torch.float32) - torch.arange(t)[:, None].to(torch.float32)
+    dist = torch.arange(t)[:, None].to(torch.float32) - torch.arange(t)[None, :].to(torch.float32)
     bias = -0.05 * (dist + (t - 1))
     pos_mask = torch.zeros(t, t, dtype=torch.bool)
     pos_mask[:, 0:bs_m] = True

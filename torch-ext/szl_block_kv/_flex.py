@@ -65,14 +65,14 @@ class BlockMask:
         if isinstance(BLOCK_SIZE, bool) or not isinstance(BLOCK_SIZE, int) or BLOCK_SIZE <= 0:
             raise ValueError("BLOCK_SIZE must be a positive int (booleans rejected)")
         self.BLOCK_SIZE = BLOCK_SIZE
-        self.kv_indices, self.kv_num_blocks = _validated_rows(kv_indices, "kv")
+        self.kv_indices, self.kv_num_blocks = _validated_rows(kv_indices, kv_num_blocks, "kv")
         if q_indices is None:
             if q_num_blocks is not None:
                 raise ValueError("q_num_blocks requires q_indices")
             self.q_indices = None
             self.q_num_blocks = None
         else:
-            self.q_indices, self.q_num_blocks = _validated_rows(q_indices, "q")
+            self.q_indices, self.q_num_blocks = _validated_rows(q_indices, q_num_blocks, "q")
 
     @property
     def batch(self) -> int:
@@ -298,7 +298,7 @@ def selfcheck_flex() -> dict:
     k_ref = k.permute(1, 0, 2).unsqueeze(0)
     v_ref = v.permute(1, 0, 2).unsqueeze(0)
     scores = torch.matmul(q, k_ref.transpose(-1, -2)) / math.sqrt(d)
-    dist = torch.arange(t)[None, :].to(torch.float32) - torch.arange(t)[:, None].to(torch.float32)
+    dist = torch.arange(t)[:, None].to(torch.float32) - torch.arange(t)[None, :].to(torch.float32)
     scores = scores + (-0.05 * (dist + (t - 1)))[None, None]
     causal = torch.arange(t)[None, :] <= torch.arange(t)[:, None]
     scores = scores.masked_fill(~causal[None, None], float("-inf"))
