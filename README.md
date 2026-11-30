@@ -188,6 +188,37 @@ and explicit causal requests now raise `NotImplementedError` rather than
 silently return noncausal attention. This is a deliberate fail-closed API
 break, not a causal implementation. Skip CUDA Triton — that kernel is not in v0.
 
+## FlexAttention-style BlockMask and score_mod (absorb lane)
+
+> **STATUS: flex import-LIVE** on CPU torch via `selfcheck_flex` (materialized matmul path `flex_torch_matmul`). Compiled/fused flex kernel **UNAVAILABLE**. **No speedup claim.**
+
+Leader: [PyTorch FlexAttention](https://docs.pytorch.org/docs/stable/nn.attention.flex_attention.html) — block-granular key sparsity (`BlockMask`), an elementwise predicate (`mask_mod`) and an attention-score modification callback (`score_mod`). Absorbed as an **original SZL silhouette** on top of the paged gather: the leader's API shape only. NOT a port of the compiled torch kernel, no torch source copied.
+
+```python
+from szl_block_kv import BlockMask, causal_block_mask, causal_mask_mod, flex_paged_attn
+
+mask = causal_block_mask(kv_len=16, q_len=16, BLOCK_SIZE=4)
+y = flex_paged_attn(q, cache, block_tables, context_lens,
+                    block_mask=mask, mask_mod=causal_mask_mod)
+```
+
+Fail-closed contract (every refusal raises; nothing is coerced):
+
+- `BlockMask` rows carry ascending active indices and a `-1` sentinel; entries at or beyond `kv_num_blocks` must be the sentinel, active entries must be non-negative and unique per row.
+- A mask that keeps key blocks beyond a row's context length is refused.
+- Query-side sparsity is **UNAVAILABLE** in v0: a mask that does not cover every query block raises `NotImplementedError`.
+- Head-dependent `mask_mod` is **UNAVAILABLE** in v0 (head-independent predicates only).
+- A fully masked query row raises `ValueError` — never a silent zero or NaN row.
+- `score_mod` output must match the scores' shape, dtype and device.
+- `BlockMask.from_dense_mask` encodes only row-uniform key-block structure; a row-varying dense mask is refused rather than widened to a union superset (pass it as `mask_mod` instead).
+- A `BlockMask` alone is **noncausal** over its kept blocks, exactly like `paged_attn(causal=False)`; causality is expressed by `mask_mod` (e.g. `causal_mask_mod`). The mask's `BLOCK_SIZE` is the attention block size and is independent of the cache page size.
+
+Differential correctness gate (measured, CPU torch, atol/rtol `1e-5` on float32): full mask matches `paged_attn` SDPA; block-sparse, `score_mod`, causal (`causal_block_mask` + `causal_mask_mod`) and combined configurations each match an independently formulated dense reference; `causal_block_mask` + `causal_mask_mod` matches SDPA `is_causal=True`. `selfcheck_flex()` re-measures the combined configuration on every call.
+
+Receipts: `flex_paged_attn` emits `op=flex_paged_attn`, `path=flex_torch_matmul`, counter and shape fields, `mask`/`mask_mod`/`score_mod` labels and `lambda=Conjecture 1` on the same SHA3-256 chain. No raw tensors in receipts.
+
+What-NOT: no fused kernel, no compiled kernel, no tokens/s, no joules, no query-side sparsity, no head-dependent `mask_mod`, no speedup claim. Λ = Conjecture 1 OPEN.
+
 Apache-2.0. Copyright 2026 SZL Holdings.
 
 Estate on Hugging Face: models, datasets and Spaces are published under the [SZLHOLDINGS](https://huggingface.co/SZLHOLDINGS) org.
