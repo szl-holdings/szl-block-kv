@@ -223,6 +223,18 @@ Apache-2.0. Copyright 2026 SZL Holdings.
 
 Estate on Hugging Face: models, datasets and Spaces are published under the [SZLHOLDINGS](https://huggingface.co/SZLHOLDINGS) org.
 
+## FA4/TK-style portability reference (absorb lane)
+
+Leader row: FlashAttention-4 (arXiv 2603.05451 - portability across GPU generations via explicit, MEASURED capability declarations rather than hand-tuned assumptions) + ThunderKittens 2.0 tile DSL + DeepGEMM baseline. Absorb 5, additive-only: `torch-ext/szl_block_kv/_portability.py` + `tests/test_portability.py`, no existing behavior touched.
+
+- `probe_backend()` returns the MEASURED backend profile (`szl.block-kv.portability/v1`): torch version, CUDA availability, device name, live flex-symbol presence, compiled-kernel availability. Every flag is a real probe on this machine; absent capability reports honestly UNAVAILABLE.
+- `sign_benchmark_receipt(...)` signs a benchmark receipt (`szl.block-kv.benchmark-receipt/v1`) on the same SHA3-256 chain scheme as `ReceiptChain` (genesis prev, gapless seq, whole-record digest). The receipt binds the live-measured profile + workload + a CORRECTNESS verdict vs the caller's independently formulated dense reference; PASS above tolerance `CORRECTNESS_TOL` (1e-5) is refused (no manufactured green), FAIL is always allowed (honest failure records).
+- Timing is optional, labeled REPORTED, and structurally unable to influence any verdict: never speed-as-correctness (the row contract).
+- `verify_receipts(...)` verifies anywhere: a receipt signed on one backend verifies on every other backend (portability). `strict_load_receipts` refuses duplicate JSON keys and NaN/Infinity on read.
+- Capability flags describe PORTABILITY only: what the backend can run, never a correctness input.
+
+What-NOT: no kernel launches, no benchmarking of its own, no speedup claim, no fused/compiled kernel (the probe reports it honestly per machine), no cross-GPU performance table. Lambda = Conjecture 1 OPEN.
+
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).
