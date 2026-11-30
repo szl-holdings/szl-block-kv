@@ -150,6 +150,12 @@ class BlockMask:
         return cls(kv_indices, kv_num_blocks, BLOCK_SIZE, q_indices, q_num_blocks)
 
 
+def causal_block_mask(kv_len, q_len=None, BLOCK_SIZE=16, batch_size=1, device=None) -> "BlockMask":
+    """Module-level shorthand for ``BlockMask.causal_block_mask``."""
+    return BlockMask.causal_block_mask(kv_len, q_len=q_len, BLOCK_SIZE=BLOCK_SIZE,
+                                       batch_size=batch_size, device=device)
+
+
 def causal_mask_mod(b, h, q_idx, kv_idx) -> torch.Tensor:
     """Elementwise causal predicate: key position t attends query position p iff t <= p."""
     return q_idx >= kv_idx
