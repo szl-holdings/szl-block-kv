@@ -1,6 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 SZL Holdings
 from ._chain import ReceiptChain
+from ._flex import (
+    BlockMask,
+    causal_block_mask,
+    causal_mask_mod,
+    flex_paged_attn,
+    linear_decay_bias,
+    selfcheck_flex,
+)
 from ._invariant import (
     CrossRegimeError,
     InvariantBundle,
@@ -21,5 +29,11 @@ __all__ = [
     "CrossRegimeError",
     "block_key",
     "selfcheck_invariant",
+    "BlockMask",
+    "causal_block_mask",
+    "causal_mask_mod",
+    "flex_paged_attn",
+    "linear_decay_bias",
+    "selfcheck_flex",
 ]
 __version__ = "0.1.0"
