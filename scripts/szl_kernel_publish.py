@@ -905,6 +905,38 @@ def check_local(cfg: KernelConfig, repo_root: Path, commit: str, dist: Path) -> 
     return report
 
 
+def check_release_baseline(cfg: KernelConfig, repo_root: Path, release: str, source: str,
+                           payload: dict[str, bytes], branch: str) -> None:
+    """Compare release content under the current contract before diagnosing Git history."""
+    try:
+        baseline = build_payload(cfg, repo_root, release)
+    except PublishError as exc:
+        detail = f"cannot reconstruct release under the current publisher contract: {exc}"
+    else:
+        if content_key(baseline) == content_key(payload):
+            return
+        detail = "managed kernel content differs"
+
+    # History only explains a failed comparison. A shallow or unavailable graph
+    # cannot establish which revision is newer and must never authorize promotion.
+    relation = "RELEASE_RELATION_UNKNOWN"
+    try:
+        if git(repo_root, "rev-parse", "--is-shallow-repository").strip() == b"false":
+            release_only, served_only = git(repo_root, "rev-list", "--left-right", "--count",
+                                            f"{release}...{source}").split()
+            if release_only == served_only == b"0":
+                relation = "SAME_SOURCE"
+            elif release_only == b"0":
+                relation = "RELEASE_BEHIND_SERVED"
+            elif served_only == b"0":
+                relation = "SOURCE_AHEAD"
+            else:
+                relation = "RELEASE_HISTORY_DIVERGED"
+    except PublishError:
+        pass  # Retain the content failure when Git cannot establish ancestry.
+    raise PublishError(f"{relation}: release {release} compared with {branch} source {source}: {detail}")
+
+
 def verify_hub(cfg: KernelConfig, repo_root: Path, source: str, ref: str, default_branch: str,
                release_sha: str | None) -> dict:
     sys.dont_write_bytecode = True
@@ -989,12 +1021,10 @@ def verify_hub(cfg: KernelConfig, repo_root: Path, source: str, ref: str, defaul
     if "torch-universal" not in accepted:
         raise PublishError(f"{branch}: torch-universal is not accepted by the resolver: {report['variant_decisions']}")
 
-    # Drift guard: a newer release whose kernel content was never published.
+    # The latest tagged release may precede or follow the source served by this branch.
     if release_sha:
         release_sha = resolve_commit(repo_root, release_sha)
-        if content_key(build_payload(cfg, repo_root, release_sha)) != content_key(payload):
-            raise PublishError(f"SOURCE_AHEAD: release {release_sha[:12]} changes the kernel but {branch} serves "
-                               f"{source[:12]}; dispatch hf-kernel-publish to publish it")
+        check_release_baseline(cfg, repo_root, release_sha, source, payload, branch)
         report["release_checked"] = release_sha
     # Resolve the requested consumer alias without executing it. Only import the pinned
     # revision after the selected directory and both variants have passed the checks.
