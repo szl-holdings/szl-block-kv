@@ -362,6 +362,46 @@ class TwinTests(Fixture):
 
 
 
+class ReleaseComparisonTests(Fixture):
+    def baseline(self, release, served):
+        cfg = self.cfg()
+        kp.check_release_baseline(cfg, self.src, release, served,
+                                  kp.build_payload(cfg, self.src, served), "v1")
+
+    def test_older_release_missing_required_benchmark(self):
+        self.write({"benchmarks/benchmark.py": b"# benchmark fixture\n",
+                    kp.CONFIG_PATH: json.dumps(config(extra_files={
+                        "benchmarks/benchmark.py": "benchmarks/benchmark.py"
+                    })).encode()})
+        served = self.commit_all("require benchmark")
+        with self.assertRaises(kp.PublishError) as failure:
+            self.baseline(self.commit, served)
+        message = str(failure.exception)
+        self.assertIn(f"RELEASE_BEHIND_SERVED: release {self.commit} compared with v1 source {served}", message)
+        self.assertIn("cannot reconstruct release", message)
+        self.assertIn("benchmarks/benchmark.py is not a file", message)
+
+    def test_diverged_history_still_fails_on_different_content(self):
+        self.write({"spec/demo.json": b'{"release": true}\n'})
+        release = self.commit_all("release change")
+        g(self.src, "checkout", "-q", "-b", "served", self.commit)
+        self.write({"spec/demo.json": b'{"served": true}\n'})
+        served = self.commit_all("independent change")
+        with self.assertRaisesRegex(kp.PublishError, "RELEASE_HISTORY_DIVERGED:.*managed kernel content differs"):
+            self.baseline(release, served)
+
+    def test_content_equivalent_release_passes_across_revisions(self):
+        self.write({"NOTES.md": b"documentation-only change\n"})
+        self.baseline(self.commit, self.commit_all("documentation"))
+
+    def test_shallow_history_reports_unknown_without_skipping_comparison(self):
+        self.write({"spec/demo.json": b'{"new": true}\n'})
+        served = self.commit_all("new content")
+        (self.src / ".git" / "shallow").write_text(self.commit + "\n")
+        with self.assertRaisesRegex(kp.PublishError, "RELEASE_RELATION_UNKNOWN:.*managed kernel content differs"):
+            self.baseline(self.commit, served)
+
+
 class SignedConsumerTests(Fixture):
     """Exercise the complete pre-import gate with an offline Hub and loader doubles."""
 
@@ -434,6 +474,15 @@ class SignedConsumerTests(Fixture):
         self.assertEqual(report["release_checked"], self.commit)
         self.assertEqual(report["alias_resolution"]["hub_commit"], self.pinned)
         self.assertEqual(report["variants"]["torch-universal"]["signature"]["state"], "VERIFIED")
+
+    def test_newer_changed_release_rejected_before_kernel_load(self):
+        self.write({"spec/demo.json": b'{"new": true}\n'})
+        release = self.commit_all("release after served source")
+        with self.assertRaisesRegex(kp.PublishError, "SOURCE_AHEAD:.*managed kernel content differs"):
+            self.verify(release=release)
+        self.loader.install_kernel.assert_not_called()
+        self.loader.get_kernel.assert_not_called()
+        self.loader.get_local_kernel.assert_not_called()
 
     def test_main_alias_also_resolves_before_pinned_load(self):
         self.verify("main")
