@@ -1,0 +1,1130 @@
+{
+  "canonical_stream_sha256": "3996867ac8e2a1f93f3f782292bf961398efa33217a9b9d1069375cf8e4670b3",
+  "case_count": 15,
+  "cases": {
+    "s01-min-single-element": {
+      "allows_nan": false,
+      "case_sha256": "974699458ae82867e178f0652252a8e9fae3e44614e296310e77d2442ea7c8f5",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 1,
+        "case_id": "s01-min-single-element",
+        "d_head": 1,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 1,
+        "n_seqs": 1,
+        "note": "smallest legal cache, single element",
+        "num_blocks": 1,
+        "past_lens": [
+          0
+        ],
+        "query_len": 1,
+        "seed": 101
+      },
+      "shapes": {
+        "block_tables": [
+          1,
+          1
+        ],
+        "context_lens": [
+          1
+        ],
+        "k": [
+          1,
+          1,
+          1
+        ],
+        "out": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "q": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "slot_mapping": [
+          1
+        ],
+        "v": [
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    "s02-tiny": {
+      "allows_nan": false,
+      "case_sha256": "84f8de877f2cb205b0083c404f145cf6d2282659c7a4a852b2704d8afc955325",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 2,
+        "case_id": "s02-tiny",
+        "d_head": 2,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 1,
+        "n_seqs": 1,
+        "note": "tiny single page",
+        "num_blocks": 2,
+        "past_lens": [
+          0
+        ],
+        "query_len": 1,
+        "seed": 102
+      },
+      "shapes": {
+        "block_tables": [
+          1,
+          1
+        ],
+        "context_lens": [
+          1
+        ],
+        "k": [
+          1,
+          1,
+          2
+        ],
+        "out": [
+          1,
+          1,
+          1,
+          2
+        ],
+        "q": [
+          1,
+          1,
+          1,
+          2
+        ],
+        "slot_mapping": [
+          1
+        ],
+        "v": [
+          1,
+          1,
+          2
+        ]
+      }
+    },
+    "s03-single-page": {
+      "allows_nan": false,
+      "case_sha256": "ca3d24611822e831523b00b20b0959c35c28c04ace98703327f5c6f92ddbc5f2",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 8,
+        "case_id": "s03-single-page",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 2,
+        "n_seqs": 2,
+        "note": "two sequences, one page each, within-page",
+        "num_blocks": 4,
+        "past_lens": [
+          0,
+          0
+        ],
+        "query_len": 3,
+        "seed": 103
+      },
+      "shapes": {
+        "block_tables": [
+          2,
+          1
+        ],
+        "context_lens": [
+          2
+        ],
+        "k": [
+          6,
+          2,
+          4
+        ],
+        "out": [
+          2,
+          2,
+          3,
+          4
+        ],
+        "q": [
+          2,
+          2,
+          3,
+          4
+        ],
+        "slot_mapping": [
+          6
+        ],
+        "v": [
+          6,
+          2,
+          4
+        ]
+      }
+    },
+    "s04-page-boundary-cross": {
+      "allows_nan": false,
+      "case_sha256": "26a36abe56c94345cf702f963de55b2c9070c45bc43593a3b4d1a08a3274033d",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 8,
+        "case_id": "s04-page-boundary-cross",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 2,
+        "n_seqs": 1,
+        "note": "context crosses the page boundary at token 8",
+        "num_blocks": 8,
+        "past_lens": [
+          7
+        ],
+        "query_len": 4,
+        "seed": 104
+      },
+      "shapes": {
+        "block_tables": [
+          1,
+          2
+        ],
+        "context_lens": [
+          1
+        ],
+        "k": [
+          11,
+          2,
+          4
+        ],
+        "out": [
+          1,
+          2,
+          4,
+          4
+        ],
+        "q": [
+          1,
+          2,
+          4,
+          4
+        ],
+        "slot_mapping": [
+          11
+        ],
+        "v": [
+          11,
+          2,
+          4
+        ]
+      }
+    },
+    "s05-multi-page": {
+      "allows_nan": false,
+      "case_sha256": "5fe87cd089eeb6691cefb2011131849e8d70930c13807fdbdc920a66bf7e1781",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s05-multi-page",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 2,
+        "n_seqs": 1,
+        "note": "context spans three pages exactly",
+        "num_blocks": 16,
+        "past_lens": [
+          10
+        ],
+        "query_len": 2,
+        "seed": 105
+      },
+      "shapes": {
+        "block_tables": [
+          1,
+          3
+        ],
+        "context_lens": [
+          1
+        ],
+        "k": [
+          12,
+          2,
+          4
+        ],
+        "out": [
+          1,
+          2,
+          2,
+          4
+        ],
+        "q": [
+          1,
+          2,
+          2,
+          4
+        ],
+        "slot_mapping": [
+          12
+        ],
+        "v": [
+          12,
+          2,
+          4
+        ]
+      }
+    },
+    "s06-repeated-block-indices": {
+      "allows_nan": false,
+      "case_sha256": "c9ebfb7a019db6a76fd9e64ac97b7b87d4b6ced995795ff83fb79f869e5a5e45",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s06-repeated-block-indices",
+        "d_head": 4,
+        "double_writes": 2,
+        "dtype": "torch.float32",
+        "n_heads": 2,
+        "n_seqs": 1,
+        "note": "logical block 1 repeats physical block 0; slots 0,1 are written twice (last write wins) - pinned honestly",
+        "num_blocks": 4,
+        "past_lens": [
+          4
+        ],
+        "query_len": 2,
+        "seed": 106
+      },
+      "shapes": {
+        "block_tables": [
+          1,
+          2
+        ],
+        "context_lens": [
+          1
+        ],
+        "k": [
+          6,
+          2,
+          4
+        ],
+        "out": [
+          1,
+          2,
+          2,
+          4
+        ],
+        "q": [
+          1,
+          2,
+          2,
+          4
+        ],
+        "slot_mapping": [
+          6
+        ],
+        "v": [
+          6,
+          2,
+          4
+        ]
+      }
+    },
+    "s07-noncontiguous-blocks": {
+      "allows_nan": false,
+      "case_sha256": "5519ce20fbfa35c8fdebadb8730c06cf03010e4831184d1dc0e6da0c133abc6d",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s07-noncontiguous-blocks",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 1,
+        "n_seqs": 1,
+        "note": "physical page 1 skipped; logical blocks noncontiguous",
+        "num_blocks": 4,
+        "past_lens": [
+          5
+        ],
+        "query_len": 3,
+        "seed": 107
+      },
+      "shapes": {
+        "block_tables": [
+          1,
+          2
+        ],
+        "context_lens": [
+          1
+        ],
+        "k": [
+          8,
+          1,
+          4
+        ],
+        "out": [
+          1,
+          1,
+          3,
+          4
+        ],
+        "q": [
+          1,
+          1,
+          3,
+          4
+        ],
+        "slot_mapping": [
+          8
+        ],
+        "v": [
+          8,
+          1,
+          4
+        ]
+      }
+    },
+    "s08-multi-seq-unequal": {
+      "allows_nan": false,
+      "case_sha256": "791c14c741846d46540a1c0e3ef6648a6fc33f6a042065a95d982d66327f594d",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s08-multi-seq-unequal",
+        "d_head": 8,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 4,
+        "n_seqs": 3,
+        "note": "unequal context lengths across the batch",
+        "num_blocks": 12,
+        "past_lens": [
+          0,
+          4,
+          8
+        ],
+        "query_len": 2,
+        "seed": 108
+      },
+      "shapes": {
+        "block_tables": [
+          3,
+          3
+        ],
+        "context_lens": [
+          3
+        ],
+        "k": [
+          18,
+          4,
+          8
+        ],
+        "out": [
+          3,
+          4,
+          2,
+          8
+        ],
+        "q": [
+          3,
+          4,
+          2,
+          8
+        ],
+        "slot_mapping": [
+          18
+        ],
+        "v": [
+          18,
+          4,
+          8
+        ]
+      }
+    },
+    "s09-float64": {
+      "allows_nan": false,
+      "case_sha256": "f6103cf9bf3951ed063d0d0648e1f8e0ddccdcfe15bb347e8a641002f1b1e3fd",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float64",
+        "out": "torch.float64",
+        "q": "torch.float64",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float64"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s09-float64",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float64",
+        "n_heads": 2,
+        "n_seqs": 2,
+        "note": "float64 regime",
+        "num_blocks": 6,
+        "past_lens": [
+          0,
+          2
+        ],
+        "query_len": 3,
+        "seed": 109
+      },
+      "shapes": {
+        "block_tables": [
+          2,
+          2
+        ],
+        "context_lens": [
+          2
+        ],
+        "k": [
+          8,
+          2,
+          4
+        ],
+        "out": [
+          2,
+          2,
+          3,
+          4
+        ],
+        "q": [
+          2,
+          2,
+          3,
+          4
+        ],
+        "slot_mapping": [
+          8
+        ],
+        "v": [
+          8,
+          2,
+          4
+        ]
+      }
+    },
+    "s10-float16": {
+      "allows_nan": false,
+      "case_sha256": "ae99758bbfcad0dd0896bbd1327c33045e8c33f62b4c3e3ca74f9011ce33a0da",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float16",
+        "out": "torch.float16",
+        "q": "torch.float16",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float16"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s10-float16",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float16",
+        "n_heads": 2,
+        "n_seqs": 2,
+        "note": "float16 regime",
+        "num_blocks": 6,
+        "past_lens": [
+          0,
+          2
+        ],
+        "query_len": 3,
+        "seed": 110
+      },
+      "shapes": {
+        "block_tables": [
+          2,
+          2
+        ],
+        "context_lens": [
+          2
+        ],
+        "k": [
+          8,
+          2,
+          4
+        ],
+        "out": [
+          2,
+          2,
+          3,
+          4
+        ],
+        "q": [
+          2,
+          2,
+          3,
+          4
+        ],
+        "slot_mapping": [
+          8
+        ],
+        "v": [
+          8,
+          2,
+          4
+        ]
+      }
+    },
+    "s11-random-multipage": {
+      "allows_nan": false,
+      "case_sha256": "b4516cb94597d00289ed71ea7add3a4f1934b16b36a5e950cf20fd49f54e85c6",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 8,
+        "case_id": "s11-random-multipage",
+        "d_head": 8,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 3,
+        "n_seqs": 2,
+        "note": "larger seeded regime, boundary crossings",
+        "num_blocks": 24,
+        "past_lens": [
+          13,
+          3
+        ],
+        "query_len": 5,
+        "seed": 111
+      },
+      "shapes": {
+        "block_tables": [
+          2,
+          3
+        ],
+        "context_lens": [
+          2
+        ],
+        "k": [
+          26,
+          3,
+          8
+        ],
+        "out": [
+          2,
+          3,
+          5,
+          8
+        ],
+        "q": [
+          2,
+          3,
+          5,
+          8
+        ],
+        "slot_mapping": [
+          26
+        ],
+        "v": [
+          26,
+          3,
+          8
+        ]
+      }
+    },
+    "s12-wide-heads-deep-cache": {
+      "allows_nan": false,
+      "case_sha256": "92b3aea4df8ee3f626a299ed9c578d3d4296b2f1cd09335fe1816c5702219c6a",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s12-wide-heads-deep-cache",
+        "d_head": 16,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 4,
+        "n_seqs": 1,
+        "note": "wide heads, six-page deep cache",
+        "num_blocks": 32,
+        "past_lens": [
+          17
+        ],
+        "query_len": 6,
+        "seed": 112
+      },
+      "shapes": {
+        "block_tables": [
+          1,
+          6
+        ],
+        "context_lens": [
+          1
+        ],
+        "k": [
+          23,
+          4,
+          16
+        ],
+        "out": [
+          1,
+          4,
+          6,
+          16
+        ],
+        "q": [
+          1,
+          4,
+          6,
+          16
+        ],
+        "slot_mapping": [
+          23
+        ],
+        "v": [
+          23,
+          4,
+          16
+        ]
+      }
+    },
+    "s13-shuffled-pages": {
+      "allows_nan": false,
+      "case_sha256": "2d9e280f6f5b3d0d907c6bdf76bb130f9988fb75befda8a0eced2463a8931b4e",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s13-shuffled-pages",
+        "d_head": 16,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 2,
+        "n_seqs": 1,
+        "note": "physical pages read in shuffled order (mirrors the repo shuffled-pages contract test)",
+        "num_blocks": 4,
+        "past_lens": [
+          0
+        ],
+        "query_len": 8,
+        "seed": 113
+      },
+      "shapes": {
+        "block_tables": [
+          1,
+          2
+        ],
+        "context_lens": [
+          1
+        ],
+        "k": [
+          8,
+          2,
+          16
+        ],
+        "out": [
+          1,
+          2,
+          8,
+          16
+        ],
+        "q": [
+          1,
+          2,
+          8,
+          16
+        ],
+        "slot_mapping": [
+          8
+        ],
+        "v": [
+          8,
+          2,
+          16
+        ]
+      }
+    },
+    "s14-shared-block-across-seqs": {
+      "allows_nan": false,
+      "case_sha256": "576545601e5ee5475607b3edc0e1ee427e2f75dcc6da8499ee0dedcf90215370",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.float32",
+        "out": "torch.float32",
+        "q": "torch.float32",
+        "slot_mapping": "torch.int64",
+        "v": "torch.float32"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s14-shared-block-across-seqs",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 1,
+        "n_seqs": 2,
+        "note": "block 0 appears in both tables; seq 1's entry sits beyond its active context (context_len 1 reads logical block 0 = physical 1 only)",
+        "num_blocks": 4,
+        "past_lens": [
+          0,
+          0
+        ],
+        "query_len": 1,
+        "seed": 114
+      },
+      "shapes": {
+        "block_tables": [
+          2,
+          2
+        ],
+        "context_lens": [
+          2
+        ],
+        "k": [
+          2,
+          1,
+          4
+        ],
+        "out": [
+          2,
+          1,
+          1,
+          4
+        ],
+        "q": [
+          2,
+          1,
+          1,
+          4
+        ],
+        "slot_mapping": [
+          2
+        ],
+        "v": [
+          2,
+          1,
+          4
+        ]
+      }
+    },
+    "s15-bfloat16": {
+      "allows_nan": false,
+      "case_sha256": "da7945430ec4b37e7bc8d06b30bb0a90168b407d8b9daf44054fba906f283919",
+      "dtypes": {
+        "block_tables": "torch.int64",
+        "context_lens": "torch.int64",
+        "k": "torch.bfloat16",
+        "out": "torch.bfloat16",
+        "q": "torch.bfloat16",
+        "slot_mapping": "torch.int64",
+        "v": "torch.bfloat16"
+      },
+      "input_names": [
+        "block_tables",
+        "context_lens",
+        "k",
+        "q",
+        "slot_mapping",
+        "v"
+      ],
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s15-bfloat16",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.bfloat16",
+        "n_heads": 2,
+        "n_seqs": 2,
+        "note": "bfloat16 regime (covers every dtype entry of the gate policy)",
+        "num_blocks": 6,
+        "past_lens": [
+          0,
+          2
+        ],
+        "query_len": 3,
+        "seed": 115
+      },
+      "shapes": {
+        "block_tables": [
+          2,
+          2
+        ],
+        "context_lens": [
+          2
+        ],
+        "k": [
+          8,
+          2,
+          4
+        ],
+        "out": [
+          2,
+          2,
+          3,
+          4
+        ],
+        "q": [
+          2,
+          2,
+          3,
+          4
+        ],
+        "slot_mapping": [
+          8
+        ],
+        "v": [
+          8,
+          2,
+          4
+        ]
+      }
+    }
+  },
+  "format_version": 1,
+  "generator": "szl_block_kv._diffeq_vectors.generate_vectors",
+  "reference_digest": "b7804eaf77f0c076ec6407adce365f1362c3ccd5",
+  "schema": "szl.diffeq.golden.manifest.v1",
+  "torch_version": "2.15.0+cpu",
+  "vectors_sha256": "6df94671cf0fbe07d1cb7a83a6e037c6174e076467715c9a5cabb79c467730d5"
+}
