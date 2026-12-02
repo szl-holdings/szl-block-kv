@@ -24,7 +24,9 @@ sys.path.insert(0, str(REPO / "benchmarks" / "adversarial"))
 import pytest
 
 # Byte-exact pins of the C-1 head (50ccc20da17c9a152fc8490fccb8d3717e83ec11).
-# The vectors.pt pin equals the golden manifest's vectors_sha256
+# Pins are LF-normalized (platform-independent); the manifest.json pin
+    # is the git-blob LF form, cross-verified against the CI checkout hash.
+    # The vectors.pt pin equals the golden manifest's vectors_sha256
 # (6df94671cf0fbe07d1cb7a83a6e037c6174e076467715c9a5cabb79c467730d5).
 C1_FILE_PINS = {
     "torch-ext/szl_block_kv/_diffeq.py":
@@ -40,7 +42,7 @@ C1_FILE_PINS = {
     "tests/test_diffeq_receipt.py":
         "1cea58e5804d4553136c411fdf46b3a496ed45e557dcec944cfce6c0e1441f0e",
     "tests/golden/diffeq/v1/manifest.json":
-        "f8dc1942353298f73252317190d22563ce0afc7d7742b25d298edc3776428897",
+        "010cd0708e68b6abcfcb84667ccaebaef0f78f4247c17b3230ed26f569b18645",
     "tests/golden/diffeq/v1/vectors.pt":
         "6df94671cf0fbe07d1cb7a83a6e037c6174e076467715c9a5cabb79c467730d5",
     ".github/workflows/diffeq-gate.yml":
@@ -55,7 +57,11 @@ ALLOWED_CHANGES = (
 
 
 def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    # hash the git-blob (LF) form: Windows autocrlf checkouts differ from
+    # the committed LF bytes (measured: manifest.json w/crlf locally, i/lf in
+    # the index), so CRLF is normalized before hashing. Pins are the
+    # platform-independent LF form.
+    return hashlib.sha256(path.read_bytes().replace(bytes([13, 10]), bytes([10]))).hexdigest()
 
 
 def _git(args, **kwargs):
