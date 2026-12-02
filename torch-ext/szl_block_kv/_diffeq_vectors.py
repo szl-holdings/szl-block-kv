@@ -20,7 +20,7 @@ import hashlib
 import json
 import os
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List
 
 import torch
 

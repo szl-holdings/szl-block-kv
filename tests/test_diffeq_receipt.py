@@ -18,7 +18,6 @@ from szl_block_kv import ReceiptChain, strict_load_receipts
 from szl_block_kv._diffeq import (
     RECEIPT_SCHEMA as DIFFEQ_RECEIPT_SCHEMA,
     GOLDEN_FORMAT_VERSION,
-    DiffEqError,
     self_differential,
     write_receipt,
 )
