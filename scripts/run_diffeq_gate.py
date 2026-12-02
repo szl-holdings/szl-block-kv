@@ -32,7 +32,7 @@ from szl_block_kv._diffeq import (
     self_differential,
     write_receipt,
 )
-from szl_block_kv._diffeq_vectors import DEFAULT_REFERENCE_DIGEST
+from szl_block_kv._diffeq_vectors import DEFAULT_REFERENCE_DIGEST, reference_adapter
 
 
 def load_candidate_factory(module_path: str, factory_name: str) -> Callable:
@@ -133,6 +133,11 @@ def _run(args) -> int:
             golden_path=args.golden,
             candidate_id=args.candidate_id or args.candidate_module,
             candidate_digest=args.candidate_digest,
+            # r6: the GATING comparison target is the pinned CPU
+            # reference recomputed LIVE on this machine; stored expected
+            # bytes are provenance (informational live_vs_stored)
+            reference_factory=lambda: reference_adapter,
+            reference_id="szl_block_kv._diffeq_vectors.reference_adapter",
             reference_digest=args.reference_digest,
             output_receipt=args.receipt,
         )

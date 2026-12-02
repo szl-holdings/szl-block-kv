@@ -20,6 +20,7 @@ import datetime
 import hashlib
 import json
 import os
+import platform
 import tempfile
 from collections.abc import Mapping
 import math
@@ -31,6 +32,10 @@ import torch
 GOLDEN_FORMAT_VERSION = 1
 RECEIPT_SCHEMA = "szl.diffeq.receipt.v1"
 CANDIDATE_SELF_REFERENCE = "self-reference"
+#: r6 ruling (Kimi adjudication 2026-12-02): the GATING comparison target is
+#: the pinned CPU reference recomputed LIVE on the same machine as the
+#: candidate. Stored expected bytes are provenance (informational only).
+COMPARISON_TARGET = "live_pinned_cpu_reference"
 
 #: Per-dtype (atol, rtol). All zeros: the C-1 gate is bit-exact by design.
 #: Supported CPU dtypes are exactly the ones the golden case matrix covers
@@ -429,6 +434,43 @@ def _torch_version() -> str:
     return str(torch.__version__)
 
 
+def _environment_stamp(golden: Optional[GoldenSet]) -> Dict[str, Any]:
+    """Fail-closed environment stamp (r6): a receipt must record WHERE the
+    live reference was recomputed, because float reduction bits are a
+    property of (torch build, CPU dispatch, thread settings), not only of
+    the version pin. Individual probe fields may be None (a recorded
+    value, never an inference); the stamp itself failing to build is an
+    ERROR (fail-closed)."""
+    build_config = str(torch.__config__.show() or "")
+    try:
+        cpu_dispatch: Optional[str] = str(torch.backends.cpu.get_cpu_capability())
+    except Exception:  # noqa: BLE001 - probe only; None is a recorded value
+        cpu_dispatch = None
+    try:
+        interop_threads: Optional[int] = int(torch.get_num_interop_threads())
+    except Exception:  # noqa: BLE001 - probe only; None is a recorded value
+        interop_threads = None
+    return {
+        "torch_version": _torch_version(),
+        "torch_build_config": build_config,
+        "torch_build_config_sha256": _sha256(build_config.encode("utf-8")),
+        "python_version": platform.python_version(),
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "cpu_model": platform.processor() or None,
+        "cpu_flags_or_dispatch": cpu_dispatch,
+        "torch_num_threads": int(torch.get_num_threads()),
+        "torch_num_interop_threads": interop_threads,
+        "deterministic_algorithms_setting": bool(
+            torch.are_deterministic_algorithms_enabled()
+        ),
+        "ci_runner_os": os.environ.get("RUNNER_OS"),
+        "ci_runner_arch": os.environ.get("RUNNER_ARCH"),
+        "golden_vectors_sha256": golden.vectors_sha256 if golden is not None else None,
+    }
+
+
+
 def _case_results_payload(results: List[CaseResult]) -> List[Dict[str, Any]]:
     return [
         {
@@ -450,6 +492,9 @@ def build_receipt(
     candidate_digest: Optional[str],
     reference_digest: str,
     results: List[CaseResult],
+    reference_id: Optional[str] = None,
+    environment_stamp: Optional[Dict[str, Any]] = None,
+    live_vs_stored: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     if reference_digest != golden.reference_digest:
         raise DiffEqError(
@@ -469,6 +514,11 @@ def build_receipt(
         "golden_canonical_stream_sha256": golden.manifest.get("canonical_stream_sha256"),
         "golden_case_count": len(golden.cases),
         "golden_reference_digest": golden.reference_digest,
+        "comparison_target": COMPARISON_TARGET,
+        "reference_identity": {"reference_digest": reference_digest, "reference_id": reference_id},
+        "environment_stamp": environment_stamp,
+        "live_vs_stored": live_vs_stored,
+        "environment_stamp_gating": False,
         "candidate_id": candidate_id,
         "candidate_digest": candidate_digest,
         "case_results": _case_results_payload(results),
@@ -570,19 +620,42 @@ def run_differential(
     *,
     golden_path: str,
     candidate_id: str,
-    candidate_digest: Optional[str] = None,
+    reference_factory: Callable[[], Callable[[GoldenCase], Dict[str, torch.Tensor]]],
     reference_digest: str,
+    candidate_digest: Optional[str] = None,
+    reference_id: Optional[str] = None,
+    compare_stored: bool = True,
     output_receipt: Optional[str] = None,
 ) -> GateResult:
-    """Execute the candidate on every golden case and compare bit-exactly.
+    """Execute the candidate on every golden case and compare bit-exactly
+    against the pinned CPU reference recomputed LIVE on this machine.
+
+    r6 ruling (Kimi adjudication, 2026-12-02): the GATING comparison target
+    is live_pinned_cpu_reference - the adapter produced by reference_factory,
+    executed on the SAME machine, process, and environment as the candidate -
+    under the unchanged bit-exact, zero-tolerance dtype policy. The stored
+    expected bytes in the golden set remain hash-verified provenance; they
+    are compared INFORMATIONALLY (receipt field live_vs_stored, gating
+    false) and never gate the verdict, because float reduction bits
+    legitimately differ across CPUs under the same torch pin (measured:
+    a device-generated golden self-passes on its generating CPU and fails
+    cross-CPU in CI with every hash intact). A live_vs_stored mismatch with
+    candidate == live is PASS with disclosed cross-environment drift - not
+    a skip, an xfail, a tolerance, or a regenerated expectation. The gate
+    never silently falls back to stored expected bytes if live reference
+    construction fails: that is ERROR (fail-closed).
 
     Verdicts (severity-monotone; an earlier severe verdict is never
     downgraded by a later case):
-      PASS  - every case compared equal under the dtype policy;
-      FAIL  - at least one comparison mismatched (measured, immutable);
-      ERROR - golden integrity failure, reference-digest mismatch, or
-              candidate contract violation (exception, non-Mapping output,
-              missing/extra output names). ERROR outranks FAIL.
+      PASS  - every case compared equal to the LIVE reference under the
+              dtype policy;
+      FAIL  - at least one candidate-vs-live comparison mismatched
+              (measured, immutable), including same-machine live-reference
+              nondeterminism;
+      ERROR - golden integrity failure, reference-digest mismatch,
+              environment-stamp failure, or candidate/reference contract
+              violation (exception, non-Mapping output, missing/extra
+              output names). ERROR outranks FAIL.
     """
     try:
         golden = load_golden(golden_path)
@@ -605,10 +678,40 @@ def run_differential(
             reference_digest=reference_digest,
             output_receipt=output_receipt,
         )
+    try:
+        environment_stamp = _environment_stamp(golden)
+    except Exception as exc:  # noqa: BLE001 - inability to stamp is fail-closed
+        return _error_receipt(
+            "environment stamp failed (fail-closed): %s" % exc,
+            golden_path=golden_path,
+            candidate_id=candidate_id,
+            candidate_digest=candidate_digest,
+            reference_digest=reference_digest,
+            output_receipt=output_receipt,
+        )
     results: List[CaseResult] = []
     status = "PASS"
+    stored_compared = 0
+    stored_matching = 0
+    stored_first_mismatch: Optional[str] = None
+    stored_reason: Optional[str] = None
+    total = len(golden.cases)
     for case in golden.cases:
         try:
+            live = reference_factory()(case)
+            if isinstance(live, Mapping):
+                live = dict(live)
+            if not isinstance(live, dict):
+                raise DiffEqError(
+                    "live reference returned %s, expected Mapping of tensors"
+                    % type(live).__name__
+                )
+            if sorted(live.keys()) != sorted(case.expected.keys()):
+                raise DiffEqError(
+                    "case %s live reference output names disagree with golden "
+                    "expected names: live=%s expected=%s"
+                    % (case.case_id, sorted(live.keys()), sorted(case.expected.keys()))
+                )
             outputs = candidate(case)
             if isinstance(outputs, Mapping):
                 outputs = dict(outputs)
@@ -617,20 +720,20 @@ def run_differential(
                     "candidate returned %s, expected Mapping of tensors"
                     % type(outputs).__name__
                 )
-            missing = sorted(set(case.expected.keys()) - set(outputs.keys()))
-            extra = sorted(set(outputs.keys()) - set(case.expected.keys()))
+            missing = sorted(set(live.keys()) - set(outputs.keys()))
+            extra = sorted(set(outputs.keys()) - set(live.keys()))
             if missing or extra:
                 raise DiffEqError(
-                    "case %s output names mismatch: missing=%s extra=%s"
-                    % (case.case_id, missing, extra)
+                    "case %s output names mismatch vs live reference: "
+                    "missing=%s extra=%s" % (case.case_id, missing, extra)
                 )
             case_status = "PASS"
             case_max = 0.0
             case_mismatch: Optional[int] = 0
             details: List[str] = []
-            for name in sorted(case.expected.keys()):
+            for name in sorted(live.keys()):
                 ok, max_abs, mismatch_count, detail = compare_tensor(
-                    outputs[name], case.expected[name], allows_nan=case.allows_nan
+                    outputs[name], live[name], allows_nan=case.allows_nan
                 )
                 if isinstance(max_abs, float) and math.isfinite(max_abs):
                     case_max = max(case_max, max_abs)
@@ -642,24 +745,98 @@ def run_differential(
                     details.append("%s: %s" % (name, detail))
             if details:
                 case_status = "FAIL"
-            else:
-                case_status = "PASS"
             status = _worse(status, case_status)
             results.append(
                 CaseResult(case.case_id, case_status, case_max, case_mismatch, "; ".join(details))
             )
-        except Exception as exc:  # noqa: BLE001 - any candidate failure is ERROR
+            # informational, NON-GATING: live reference vs stored expected
+            # (cross-machine drift is an honest disclosed diagnostic; this
+            # field can never flip a verdict in either direction)
+            if compare_stored:
+                try:
+                    stored_ok = True
+                    for name in sorted(case.expected.keys()):
+                        sok, _smax, _smc, _sdet = compare_tensor(
+                            live[name], case.expected[name], allows_nan=case.allows_nan
+                        )
+                        if not sok:
+                            stored_ok = False
+                            break
+                    stored_compared += 1
+                    if stored_ok:
+                        stored_matching += 1
+                    elif stored_first_mismatch is None:
+                        stored_first_mismatch = case.case_id
+                except Exception as exc:  # noqa: BLE001 - diagnostic only
+                    stored_reason = (
+                        "live-vs-stored diagnostic not computed for case %s: %s"
+                        % (case.case_id, exc)
+                    )
+        except Exception as exc:  # noqa: BLE001 - any candidate/reference failure is ERROR
             status = _worse(status, "ERROR")
             results.append(
-                CaseResult(case.case_id, "ERROR", float("inf"), 0, "candidate raised: %s" % exc)
+                CaseResult(
+                    case.case_id, "ERROR", float("inf"), 0, "candidate/reference raised: %s" % exc
+                )
             )
+            if compare_stored and stored_reason is None:
+                stored_reason = (
+                    "live-vs-stored diagnostic not computed for case %s (case errored)"
+                    % case.case_id
+                )
+    live_vs_stored: Dict[str, Any]
+    if not compare_stored:
+        live_vs_stored = {
+            "status": "not_computed",
+            "compared_cases": 0,
+            "matching_cases": 0,
+            "first_mismatch_case_id": None,
+            "reason": "compare_stored=False: informational diagnostic disabled by caller",
+            "gating": False,
+        }
+    elif stored_reason is not None or stored_compared < total:
+        reason = stored_reason or (
+            "live-vs-stored diagnostic unavailable for %d case(s)" % (total - stored_compared)
+        )
+        live_vs_stored = {
+            "status": "not_computed",
+            "compared_cases": stored_compared,
+            "matching_cases": stored_matching,
+            "first_mismatch_case_id": stored_first_mismatch,
+            "reason": reason,
+            "gating": False,
+        }
+    elif stored_matching == total:
+        live_vs_stored = {
+            "status": "match",
+            "compared_cases": stored_compared,
+            "matching_cases": stored_matching,
+            "first_mismatch_case_id": None,
+            "reason": None,
+            "gating": False,
+        }
+    else:
+        live_vs_stored = {
+            "status": "mismatch",
+            "compared_cases": stored_compared,
+            "matching_cases": stored_matching,
+            "first_mismatch_case_id": stored_first_mismatch,
+            "reason": (
+                "cross-environment drift: stored expected bytes were generated "
+                "on a different machine (disclosed, non-gating)"
+            ),
+            "gating": False,
+        }
     receipt = build_receipt(
         status=status,
         golden=golden,
         candidate_id=candidate_id,
         candidate_digest=candidate_digest,
         reference_digest=reference_digest,
+        reference_id=reference_id,
         results=results,
+        environment_stamp=environment_stamp,
+        live_vs_stored=live_vs_stored,
     )
     if output_receipt:
         try:
@@ -675,15 +852,48 @@ def run_differential(
             )
     return GateResult(status=status, receipt=receipt, results=tuple(results))
 
-
-def self_differential(golden_path: str, output_receipt: Optional[str] = None) -> GateResult:
-    """The gate must pass itself: the reference adapter vs its own golden
-    vectors must be PASS with max_abs exactly 0.0 on every case. Any failure
-    path (including a missing or corrupt golden) yields status ERROR with a
-    receipt, never an uncaught exception. A nonzero max_abs on a PASS
-    self-differential is itself a defect and is recorded as FAIL."""
+def self_differential(
+    golden_path: str,
+    output_receipt: Optional[str] = None,
+    *,
+    reference_factory: Optional[
+        Callable[[], Callable[[GoldenCase], Dict[str, torch.Tensor]]]
+    ] = None,
+    reference_id: Optional[str] = None,
+    repeat: int = 2,
+) -> GateResult:
+    """The gate must pass itself: the pinned reference vs its own LIVE
+    recomputation on the SAME machine must be PASS with max_abs exactly 0.0
+    on every case (repeat >= 2 independent executions per case; any
+    same-machine nondeterminism fails closed). Stored expected bytes are
+    provenance: the receipt records live_vs_stored informationally (match,
+    or an honest cross-machine mismatch), never as a gating assertion. Any
+    failure path (including a missing or corrupt golden) yields status
+    ERROR with a receipt, never an uncaught exception. A nonzero max_abs on
+    a PASS self-differential is itself a defect and is recorded as FAIL."""
     from szl_block_kv._diffeq_vectors import reference_adapter  # stdlib+torch only
 
+    if reference_factory is None:
+        # the pinned reference itself; the injectable form exists ONLY so
+        # tests can pin a drifted reference against its own digest - never
+        # to swap the reference in production gate paths (the digest pin
+        # makes a swap worthless anyway)
+        def _pinned_factory():
+            return reference_adapter
+
+        reference_factory = _pinned_factory
+    if reference_id is None:
+        reference_id = "szl_block_kv._diffeq_vectors.reference_adapter"
+    if repeat < 2:
+        return _error_receipt(
+            "repeat must be >= 2 (got %d): fewer than two executions measure "
+            "no repeatability" % repeat,
+            golden_path=golden_path,
+            candidate_id=CANDIDATE_SELF_REFERENCE,
+            candidate_digest=None,
+            reference_digest=None,
+            output_receipt=output_receipt,
+        )
     try:
         reference_digest = golden_reference_digest_of(golden_path)
     except Exception as exc:  # noqa: BLE001 - ANY failure is an ERROR receipt
@@ -696,7 +906,14 @@ def self_differential(golden_path: str, output_receipt: Optional[str] = None) ->
             output_receipt=output_receipt,
         )
     try:
-        return _self_differential_run(reference_adapter, golden_path, reference_digest, output_receipt)
+        return _self_differential_run(
+            reference_factory,
+            reference_id,
+            golden_path,
+            reference_digest,
+            output_receipt,
+            repeat,
+        )
     except Exception as exc:  # noqa: BLE001 - the gate NEVER escapes with a raw traceback
         return _error_receipt(
             "self-differential crashed: %s" % exc,
@@ -709,16 +926,42 @@ def self_differential(golden_path: str, output_receipt: Optional[str] = None) ->
 
 
 def _self_differential_run(
-    reference_adapter,
+    reference_factory,
+    reference_id: Optional[str],
     golden_path: str,
     reference_digest: str,
     output_receipt: Optional[str],
+    repeat: int,
 ) -> GateResult:
+    def candidate(case):
+        # repeat independent executions of the pinned reference per case:
+        # the first is the candidate output, the rest must be bit-identical
+        # to it (same-machine repeatability, fail-closed on drift); the
+        # gate itself performs the final live execution + comparison
+        first = reference_factory()(case)
+        for _ in range(repeat - 2):
+            again = reference_factory()(case)
+            if sorted(again.keys()) != sorted(first.keys()):
+                raise DiffEqError(
+                    "same-machine nondeterminism: output names differ between "
+                    "repeat executions of case %s" % case.case_id
+                )
+            for name in sorted(first.keys()):
+                ok, _ma, _mc, det = compare_tensor(again[name], first[name])
+                if not ok:
+                    raise DiffEqError(
+                        "same-machine nondeterminism in output %s of case %s: %s"
+                        % (name, case.case_id, det)
+                    )
+        return first
+
     result = run_differential(
-        reference_adapter,
+        candidate,
         golden_path=golden_path,
         candidate_id=CANDIDATE_SELF_REFERENCE,
         candidate_digest=None,
+        reference_factory=reference_factory,
+        reference_id=reference_id,
         reference_digest=reference_digest,
         output_receipt=None,  # single receipt write below, after the zero-check
     )
@@ -744,7 +987,6 @@ def _self_differential_run(
                 output_receipt=None,
             )
     return result
-
 
 def golden_reference_digest_of(golden_path: str) -> str:
     """Read the pinned reference digest from the manifest without executing

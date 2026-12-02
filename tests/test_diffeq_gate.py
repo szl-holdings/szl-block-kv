@@ -65,6 +65,21 @@ def test_committed_golden_loads_and_self_passes():
     result = self_differential(str(COMMITTED_GOLDEN))
     assert result.status == "PASS"
     assert all(c["max_abs"] == 0.0 for c in result.receipt["case_results"])
+    # r6: the gating comparison target is the LIVE pinned reference on
+    # this machine; stored expected bytes are provenance, compared only
+    # informationally (a cross-machine mismatch never gates the verdict)
+    assert result.receipt["comparison_target"] == "live_pinned_cpu_reference"
+    stamp = result.receipt["environment_stamp"]
+    assert stamp["torch_version"]
+    assert stamp["torch_build_config"]
+    assert stamp["golden_vectors_sha256"] == golden.vectors_sha256
+    lv = result.receipt["live_vs_stored"]
+    assert lv["gating"] is False
+    assert lv["status"] in ("match", "mismatch")
+    assert result.receipt["environment_stamp_gating"] is False
+    ri = result.receipt["reference_identity"]
+    assert ri["reference_digest"] == DEFAULT_REFERENCE_DIGEST
+    assert ri["reference_id"] == "szl_block_kv._diffeq_vectors.reference_adapter"
 
 
 def test_generation_deterministic(tmp_path):
@@ -108,6 +123,7 @@ def test_wrong_candidate_fails_and_is_not_relabeled(fresh_golden, tmp_path):
         wrong,
         golden_path=str(out),
         candidate_id="wrong-epsilon",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
         output_receipt=str(receipt_path),
@@ -133,6 +149,7 @@ def test_raising_candidate_is_error(fresh_golden):
         boom,
         golden_path=str(out),
         candidate_id="raising",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
     )
@@ -152,6 +169,7 @@ def test_candidate_missing_output_name_is_error(fresh_golden):
         incomplete,
         golden_path=str(out),
         candidate_id="missing-output",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
     )
@@ -170,6 +188,7 @@ def test_candidate_extra_output_name_is_error(fresh_golden):
         extra,
         golden_path=str(out),
         candidate_id="extra-output",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
     )
@@ -187,6 +206,7 @@ def test_no_cross_dtype_casting_to_pass(fresh_golden):
         upcast,
         golden_path=str(out),
         candidate_id="upcast",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
     )
@@ -199,6 +219,7 @@ def test_wrong_reference_digest_is_error(fresh_golden):
         reference_adapter,
         golden_path=str(out),
         candidate_id="digest-mismatch",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest="0" * 40,
     )
@@ -211,6 +232,7 @@ def test_missing_golden_is_error(tmp_path):
         reference_adapter,
         golden_path=str(tmp_path / "nope"),
         candidate_id="missing-golden",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
     )
@@ -233,6 +255,7 @@ def test_tampered_vectors_file_is_error(fresh_golden, tmp_path):
         reference_adapter,
         golden_path=str(tampered),
         candidate_id="tampered-vectors",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
     )
@@ -395,6 +418,7 @@ def test_severity_monotone_error_not_downgraded(fresh_golden):
         flaky,
         golden_path=str(out),
         candidate_id="error-then-fail",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
     )
@@ -418,6 +442,7 @@ def test_candidate_mapping_accepted(fresh_golden):
         mapping_candidate,
         golden_path=str(out),
         candidate_id="mapping-candidate",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
     )
@@ -628,3 +653,133 @@ def test_bfloat16_case_in_committed_golden():
     dtypes = {str(c.expected["out"].dtype) for c in golden.cases}
     assert dtypes >= {"torch.float32", "torch.float64", "torch.float16", "torch.bfloat16"}
 
+
+
+
+# ---------------------------------------------------------------------------
+# adjudication round-6 regressions (Kimi r6 2026-12-02: live pinned reference)
+# ---------------------------------------------------------------------------
+
+def test_stored_mismatch_never_gates_candidate_equals_live(tmp_path):
+    """r6: when stored expected bytes come from a different environment
+    (simulated drift), a candidate equal to the LIVE reference still PASSES
+    and the receipt discloses live_vs_stored=mismatch, gating False."""
+    out = tmp_path / "v1"
+
+    def drifted_reference(case):
+        outputs = reference_adapter(case)
+        bad = outputs["out"].clone().float()
+        bad[..., 0] = bad[..., 0] + 1e-3
+        return {"out": bad.to(outputs["out"].dtype)}
+
+    generate_vectors(
+        reference=drifted_reference,
+        reference_digest=DEFAULT_REFERENCE_DIGEST,
+        output_dir=str(out),
+    )
+    result = run_differential(
+        reference_adapter,
+        golden_path=str(out),
+        candidate_id="cross-env-candidate",
+        candidate_digest=None,
+        reference_factory=lambda: reference_adapter,
+        reference_digest=DEFAULT_REFERENCE_DIGEST,
+    )
+    assert result.status == "PASS"
+    lv = result.receipt["live_vs_stored"]
+    assert lv["status"] == "mismatch"
+    assert lv["gating"] is False
+    assert lv["first_mismatch_case_id"] is not None
+
+
+def test_candidate_drift_fails_even_when_live_matches_stored(fresh_golden):
+    """r6: a candidate that differs from the LIVE reference FAILS even when
+    live_vs_stored reads match (same-machine golden)."""
+    out, _manifest = fresh_golden
+
+    def wrong(case):
+        outputs = reference_adapter(case)
+        bad = outputs["out"].clone().float()
+        bad[..., 0] = bad[..., 0] + 1e-3
+        return {"out": bad.to(outputs["out"].dtype)}
+
+    result = run_differential(
+        wrong,
+        golden_path=str(out),
+        candidate_id="live-drift",
+        candidate_digest=None,
+        reference_factory=lambda: reference_adapter,
+        reference_digest=DEFAULT_REFERENCE_DIGEST,
+    )
+    assert result.status == "FAIL"
+    assert result.receipt["live_vs_stored"]["status"] == "match"
+
+
+def test_same_machine_reference_nondeterminism_fails(fresh_golden):
+    """r6: the live reference must be deterministic on its own machine; two
+    executions that disagree fail the gate closed."""
+    out, _manifest = fresh_golden
+    calls = {"n": 0}
+
+    def flaky_reference(case):
+        outputs = reference_adapter(case)
+        calls["n"] += 1
+        if calls["n"] % 2 == 0:
+            bad = outputs["out"].clone().float()
+            bad[..., 0] = bad[..., 0] + 1e-3
+            return {"out": bad.to(outputs["out"].dtype)}
+        return outputs
+
+    result = run_differential(
+        flaky_reference,
+        golden_path=str(out),
+        candidate_id="nondeterministic-reference",
+        candidate_digest=None,
+        reference_factory=lambda: flaky_reference,
+        reference_digest=DEFAULT_REFERENCE_DIGEST,
+    )
+    assert result.status == "FAIL"
+
+
+def test_reference_factory_failure_is_error(fresh_golden):
+    """r6: a reference factory that cannot produce the pinned reference
+    fails closed (ERROR), never falls back to stored expected bytes."""
+    out, _manifest = fresh_golden
+
+    def broken_factory():
+        raise RuntimeError("reference unavailable")
+
+    result = run_differential(
+        reference_adapter,
+        golden_path=str(out),
+        candidate_id="broken-reference-factory",
+        candidate_digest=None,
+        reference_factory=broken_factory,
+        reference_digest=DEFAULT_REFERENCE_DIGEST,
+    )
+    assert result.status == "ERROR"
+    assert all(c["status"] == "ERROR" for c in result.receipt["case_results"])
+
+
+def test_self_differential_repeat_detects_nondeterminism(fresh_golden, tmp_path):
+    """r6: self_differential(repeat=3) executes the pinned reference three
+    times per case; any disagreement is fail-closed."""
+    out, _manifest = fresh_golden
+    calls = {"n": 0}
+
+    def flaky(case):
+        outputs = reference_adapter(case)
+        calls["n"] += 1
+        if calls["n"] % 3 == 0:
+            bad = outputs["out"].clone().float()
+            bad[..., 0] = bad[..., 0] + 1e-3
+            return {"out": bad.to(outputs["out"].dtype)}
+        return outputs
+
+    result = self_differential(
+        str(out),
+        output_receipt=str(tmp_path / "nondet.json"),
+        reference_factory=lambda: flaky,
+        repeat=3,
+    )
+    assert result.status in ("FAIL", "ERROR")

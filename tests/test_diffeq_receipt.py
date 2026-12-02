@@ -38,6 +38,17 @@ def test_receipt_schema_fields(tmp_path):
     assert receipt["golden_vectors_sha256"]
     assert receipt["golden_canonical_stream_sha256"]
     assert receipt["candidate_id"] == "self-reference"
+    # r6: live-comparison receipt fields
+    assert receipt["comparison_target"] == "live_pinned_cpu_reference"
+    assert receipt["environment_stamp"]["torch_version"]
+    assert (
+        receipt["environment_stamp"]["golden_vectors_sha256"]
+        == receipt["golden_vectors_sha256"]
+    )
+    assert receipt["live_vs_stored"]["status"] in ("match", "mismatch")
+    assert receipt["live_vs_stored"]["gating"] is False
+    assert receipt["environment_stamp_gating"] is False
+    assert receipt["reference_identity"]["reference_digest"] == DEFAULT_REFERENCE_DIGEST
     assert len(receipt["case_results"]) == receipt["golden_case_count"]
     # when_utc parses as ISO-8601
     import datetime
@@ -93,6 +104,9 @@ def test_gate_receipt_into_chain(tmp_path):
     result = self_differential(str(COMMITTED_GOLDEN), output_receipt=str(receipt_path))
     assert result.status == "PASS"
     chain = ReceiptChain()
+    serialized = json.dumps(result.receipt, sort_keys=True)
+    assert "live_pinned_cpu_reference" in serialized
+    assert "environment_stamp" in serialized
     digest = chain.emit(result.receipt)
     assert len(digest) == 64
     ok, depth, _break = chain.verify()
@@ -120,6 +134,7 @@ def test_fail_receipt_strict_json_roundtrip(tmp_path):
         wrong,
         golden_path=str(COMMITTED_GOLDEN),
         candidate_id="strict-json-fail",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
         output_receipt=str(path),
@@ -136,6 +151,7 @@ def test_error_receipt_strict_json(tmp_path):
     """Defect 8 regression: an ERROR receipt (non-finite diagnostics) is
     strict-JSON-clean and round-trips through the strict loader."""
     from szl_block_kv._diffeq import run_differential
+    from szl_block_kv._diffeq_vectors import reference_adapter
 
     def boom(case):
         raise RuntimeError("boom")
@@ -144,6 +160,7 @@ def test_error_receipt_strict_json(tmp_path):
         boom,
         golden_path=str(COMMITTED_GOLDEN),
         candidate_id="strict-json-error",
+        reference_factory=lambda: reference_adapter,
         candidate_digest=None,
         reference_digest=DEFAULT_REFERENCE_DIGEST,
         output_receipt=str(tmp_path / "err.json"),
