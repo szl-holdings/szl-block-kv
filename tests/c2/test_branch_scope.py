@@ -24,9 +24,8 @@ sys.path.insert(0, str(REPO / "benchmarks" / "adversarial"))
 import pytest
 
 # Byte-exact pins of the C-1 head (50ccc20da17c9a152fc8490fccb8d3717e83ec11).
-# Pins are LF-normalized (platform-independent); the manifest.json pin
-    # is the git-blob LF form, cross-verified against the CI checkout hash.
-    # The vectors.pt pin equals the golden manifest's vectors_sha256
+# The manifest pin is the exact committed LF blob, verified against CI.
+# The vectors.pt pin equals the golden manifest's vectors_sha256
 # (6df94671cf0fbe07d1cb7a83a6e037c6174e076467715c9a5cabb79c467730d5).
 C1_FILE_PINS = {
     "torch-ext/szl_block_kv/_diffeq.py":
@@ -57,11 +56,9 @@ ALLOWED_CHANGES = (
 
 
 def _sha(path: Path) -> str:
-    # hash the git-blob (LF) form: Windows autocrlf checkouts differ from
-    # the committed LF bytes (measured: manifest.json w/crlf locally, i/lf in
-    # the index), so CRLF is normalized before hashing. Pins are the
-    # platform-independent LF form.
-    return hashlib.sha256(path.read_bytes().replace(bytes([13, 10]), bytes([10]))).hexdigest()
+    # Byte-exact: never normalize either text or binary fixtures.
+    # Use a byte-preserving (core.autocrlf=false) checkout on Windows.
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _git(args, **kwargs):
@@ -76,6 +73,31 @@ def test_c1_core_files_unmodified():
         assert path.is_file(), "C-1 core file missing: %s" % rel
         got = _sha(path)
         assert got == want, "C-1 core file modified (zero-stomp rule): %s" % rel
+
+
+@pytest.mark.parametrize("rel,original", [
+    ("tests/golden/diffeq/v1/manifest.json", b'{"synthetic":true}\n'),
+    ("tests/golden/diffeq/v1/vectors.pt", b"\x00\xff\n\x01"),
+])
+@pytest.mark.parametrize("variant", ["crlf", "content", "missing"])
+def test_zero_stomp_rejects_changed_bytes(tmp_path, monkeypatch, rel, original, variant):
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True)
+    path.write_bytes(original)
+    monkeypatch.setitem(globals(), "REPO", tmp_path)
+    monkeypatch.setitem(globals(), "C1_FILE_PINS", {
+        rel: hashlib.sha256(original).hexdigest(),
+    })
+    test_c1_core_files_unmodified()
+    if variant == "missing":
+        path.unlink()
+        message = "C-1 core file missing"
+    else:
+        path.write_bytes(original.replace(b"\n", b"\r\n") if variant == "crlf"
+                         else original + b"!")
+        message = "C-1 core file modified"
+    with pytest.raises(AssertionError, match=message):
+        test_c1_core_files_unmodified()
 
 
 def test_c2_changes_within_scope():
