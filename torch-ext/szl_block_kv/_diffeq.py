@@ -393,9 +393,13 @@ def compare_tensor(
     if sign_bad:
         total_mismatches += sign_bad
         details.append("infinity sign mismatch on %d element(s)" % sign_bad)
-    # compare every finite entry against tolerance (NaN-allowed cases too:
-    # matching the NaN pattern never excuses differing finite values)
-    finite = ~(a_nan | a_inf)
+    # compare entries where BOTH operands are finite against tolerance
+    # (NaN-allowed cases too: matching the NaN pattern never excuses
+    # differing finite values). Element categories are DISJOINT - each
+    # element is counted in exactly one category, never twice: one-sided
+    # NaN is nan-pattern, both-NaN is the allows_nan rule, one-sided inf is
+    # inf-pattern, both-inf is the sign rule, both-finite is tolerance.
+    finite = ~(a_nan | a_inf | e_nan | e_inf)
     max_abs = 0.0
     if bool(finite.any()):
         af = a[finite].double()
@@ -505,20 +509,14 @@ def write_receipt(receipt: Dict[str, Any], path: str) -> None:
                 "refusing to overwrite existing receipt %s (concurrent create "
                 "detected; append-only discipline)" % target
             )
-        except OSError:
-            # platform without hardlinks (rare): exclusive-create fallback,
-            # still atomic against concurrent creation
-            try:
-                fd2 = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            except FileExistsError:
-                raise DiffEqError(
-                    "refusing to overwrite existing receipt %s (concurrent "
-                    "create detected; append-only discipline)" % target
-                )
-            with os.fdopen(fd2, "wb") as fh:
-                fh.write(payload.encode("utf-8"))
-                fh.flush()
-                os.fsync(fh.fileno())
+        except OSError as exc:
+            # NO direct-write fallback: a non-atomic target write could
+            # expose a partial receipt or leave a truncated file after a
+            # crash. Fail closed instead.
+            raise DiffEqError(
+                "no atomic no-clobber publication available for %s (%s); "
+                "failing closed rather than writing non-atomically" % (target, exc)
+            )
     finally:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
@@ -555,8 +553,8 @@ def _error_receipt(
     if output_receipt:
         try:
             write_receipt(receipt, output_receipt)
-        except DiffEqError:
-            pass  # never mask the original failure with a receipt-write failure
+        except Exception:  # noqa: BLE001 - never mask the original failure
+            pass  # with a receipt-write failure; the result still carries it
     return GateResult(status="ERROR", receipt=receipt, results=())
 
 
@@ -657,7 +655,17 @@ def run_differential(
         results=results,
     )
     if output_receipt:
-        write_receipt(receipt, output_receipt)
+        try:
+            write_receipt(receipt, output_receipt)
+        except Exception as exc:  # noqa: BLE001 - receipt I/O failure is ERROR
+            return _error_receipt(
+                "receipt write failed: %s" % exc,
+                golden_path=golden_path,
+                candidate_id=candidate_id,
+                candidate_digest=candidate_digest,
+                reference_digest=reference_digest,
+                output_receipt=None,  # never retry/clobber the same path
+            )
     return GateResult(status=status, receipt=receipt, results=tuple(results))
 
 

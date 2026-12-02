@@ -65,8 +65,8 @@ def _error_exit(message: str, args, receipt_written: bool = False) -> int:
     if args.receipt and not receipt_written:
         try:
             write_receipt(receipt, args.receipt)
-        except DiffEqError:
-            pass  # never mask the original failure with a receipt-write failure
+        except Exception:  # noqa: BLE001 - never mask the original failure
+            pass  # with a receipt-write failure
     print(json.dumps(receipt, indent=2, sort_keys=True))
     return 1
 
@@ -83,7 +83,13 @@ def main(argv=None) -> int:
     parser.add_argument("--reference-digest", default=DEFAULT_REFERENCE_DIGEST)
     parser.add_argument("--receipt", help="write the gate receipt JSON to this path")
     args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except Exception as exc:  # noqa: BLE001 - absolute last resort: still emit
+        return _error_exit("unexpected gate failure: %s" % exc, args)
 
+
+def _run(args) -> int:
     if args.self_reference:
         # self_differential never raises: every failure is an ERROR GateResult;
         # this except belt is the last-resort boundary (e.g. receipt I/O)
@@ -95,7 +101,9 @@ def main(argv=None) -> int:
         return 0 if result.status == "PASS" else 1
 
     if not args.candidate_module or not args.candidate_factory:
-        parser.error("--candidate-module and --candidate-factory are required for candidate mode")
+        return _error_exit(
+            "--candidate-module and --candidate-factory are required for candidate mode", args
+        )
 
     # 1. verify golden integrity BEFORE any candidate code executes
     try:

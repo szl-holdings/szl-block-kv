@@ -578,6 +578,47 @@ def test_malformed_manifest_is_diffeq_error_not_traceback(tmp_path):
     assert result.receipt["status"] == "ERROR"
 
 
+
+
+def test_finite_vs_nan_inf_counted_exactly_once():
+    """Round-3 amendment: element categories are disjoint - one-sided NaN and
+    one-sided infinity are counted ONCE (pattern category), never again as
+    finite mismatches."""
+    a = torch.tensor([1.0, 2.0])
+    e = torch.tensor([float("nan"), float("inf")])
+    ok, _, mismatches, detail = compare_tensor(a, e)
+    assert not ok
+    assert mismatches == 2  # each failing element counted exactly once
+    assert "NaN pattern" in detail and "infinity pattern" in detail
+
+
+def test_identical_infinities_pass_with_zero_diagnostic():
+    """Round-3 amendment: matching same-sign infinities are equal and never
+    produce NaN diagnostics (both-inf elements are excluded from the finite
+    comparison by the disjoint mask)."""
+    inf = torch.tensor([float("inf"), 1.0])
+    ok, max_abs, mismatches, _detail = compare_tensor(inf, inf.clone())
+    assert ok and max_abs == 0.0 and mismatches == 0
+
+
+def test_write_receipt_fails_closed_without_link(monkeypatch, tmp_path):
+    """Round-3 amendment: when atomic no-clobber publication is unavailable
+    (os.link unsupported), the gate fails closed - no partial target file,
+    no fallback direct write, no stray .tmp."""
+    import os as _os
+
+    def _no_link(src, dst):
+        raise OSError("link not supported")
+
+    monkeypatch.setattr(_os, "link", _no_link)
+    target = tmp_path / "r.json"
+    with pytest.raises(DiffEqError):
+        write_receipt({"schema": DIFFEQ_RECEIPT_SCHEMA, "status": "PASS"}, str(target))
+    assert not target.exists()
+    leftovers = [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+    assert leftovers == []
+
+
 def test_bfloat16_case_in_committed_golden():
     """Defect 10 regression: every dtype policy entry is exercised by a
     committed golden case (bfloat16 included)."""
