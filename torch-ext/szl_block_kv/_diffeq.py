@@ -22,6 +22,7 @@ import json
 import os
 import tempfile
 from collections.abc import Mapping
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -58,7 +59,7 @@ class CaseResult:
     case_id: str
     status: str  # "PASS" | "FAIL" | "ERROR"
     max_abs: float  # float64 diagnostic; exactly 0.0 on self-differential PASS
-    mismatch_count: int
+    mismatch_count: Optional[int]  # None = structurally incomparable (documented sentinel)
     detail: str
 
 
@@ -133,7 +134,7 @@ def _finite_or_none(value: float) -> Optional[float]:
         f = float(value)
     except (TypeError, ValueError):
         return None
-    if f != f or f in (float("inf"), float("-inf")):
+    if not math.isfinite(f):
         return None
     return f
 
@@ -161,6 +162,17 @@ class GoldenSet:
 
 
 def load_golden(path: str) -> GoldenSet:
+    """Load and fully verify a golden set (any unexpected failure is
+    normalized to DiffEqError: the gate never escapes with a raw traceback)."""
+    try:
+        return _load_golden_impl(path)
+    except DiffEqError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - normalize JSON/OS/structure errors
+        raise DiffEqError("golden load failed (unexpected error): %s" % exc) from exc
+
+
+def _load_golden_impl(path: str) -> GoldenSet:
     """Load and fully verify a golden set.
 
     Every failure raises DiffEqError (fail-closed): missing files, file hash
@@ -244,11 +256,20 @@ def load_golden(path: str) -> GoldenSet:
             raise DiffEqError("case %s manifest output_names disagree with vectors.pt" % case_id)
         if sorted(recorded.get("input_names", [])) != sorted(inputs.keys()):
             raise DiffEqError("case %s manifest input_names disagree with vectors.pt" % case_id)
-        for name, tensor in expected.items():
-            if recorded.get("dtypes", {}).get(name) != str(tensor.dtype):
-                raise DiffEqError("case %s output %s dtype disagrees with manifest" % (case_id, name))
-            if list(recorded.get("shapes", {}).get(name, [])) != list(tensor.shape):
-                raise DiffEqError("case %s output %s shape disagrees with manifest" % (case_id, name))
+        for label, mapping in (("input", inputs), ("output", expected)):
+            for name, tensor in mapping.items():
+                if recorded.get("dtypes", {}).get(name) != str(tensor.dtype):
+                    raise DiffEqError(
+                        "case %s %s %s dtype disagrees with manifest" % (case_id, label, name)
+                    )
+                if list(recorded.get("shapes", {}).get(name, [])) != list(tensor.shape):
+                    raise DiffEqError(
+                        "case %s %s %s shape disagrees with manifest" % (case_id, label, name)
+                    )
+        if recorded.get("params") != params:
+            raise DiffEqError("case %s recorded params disagree with vectors.pt params" % case_id)
+        if bool(recorded.get("allows_nan", False)) != bool(raw.get("allows_nan", False)):
+            raise DiffEqError("case %s recorded allows_nan disagrees with vectors.pt" % case_id)
         parsed.append(
             GoldenCase(
                 case_id=case_id,
@@ -318,12 +339,15 @@ def compare_tensor(
          diagnostic ONLY, never a pass criterion.
     """
     policy = DTYPE_POLICY if dtype_policy is None else dtype_policy
+    # structurally incomparable cases report mismatch_count None (a
+    # documented sentinel: no meaningful element count exists), never a
+    # fabricated integer
     if not isinstance(actual, torch.Tensor) or not isinstance(expected, torch.Tensor):
-        return (False, float("inf"), 1, "non-tensor operand")
+        return (False, float("inf"), None, "non-tensor operand")
     if actual.dtype != expected.dtype:
-        return (False, float("inf"), max(1, actual.numel()), "dtype mismatch %s vs %s" % (actual.dtype, expected.dtype))
+        return (False, float("inf"), None, "dtype mismatch %s vs %s" % (actual.dtype, expected.dtype))
     if actual.shape != expected.shape:
-        return (False, float("inf"), max(1, actual.numel()), "shape mismatch %s vs %s" % (tuple(actual.shape), tuple(expected.shape)))
+        return (False, float("inf"), None, "shape mismatch %s vs %s" % (tuple(actual.shape), tuple(expected.shape)))
     if actual.numel() == 0:
         return (True, 0.0, 0, "empty")
     if not (actual.dtype.is_floating_point or actual.dtype.is_complex):
@@ -342,34 +366,49 @@ def compare_tensor(
     atol, rtol = policy[key]
     a = actual.detach().to("cpu")
     e = expected.detach().to("cpu")
+    # accumulate EVERY failing category before returning: no early exit
+    # hides simultaneous failures
+    details: List[str] = []
+    total_mismatches = 0
     a_nan = torch.isnan(a)
     e_nan = torch.isnan(e)
-    if bool((a_nan ^ e_nan).any()):
-        return (False, float("inf"), int((a_nan ^ e_nan).sum()), "NaN pattern mismatch")
-    if bool(a_nan.any()) and not allows_nan:
-        return (False, float("inf"), int(a_nan.sum()), "NaN present but case does not allow NaN")
+    nan_pattern_bad = int((a_nan ^ e_nan).sum())
+    if nan_pattern_bad:
+        total_mismatches += nan_pattern_bad
+        details.append("NaN pattern mismatch on %d element(s)" % nan_pattern_bad)
+    both_nan = a_nan & e_nan
+    if bool(both_nan.any()) and not allows_nan:
+        # only elements where BOTH are NaN and the case forbids NaN;
+        # pattern-mismatch NaNs are already counted above (no double count)
+        disallowed = int(both_nan.sum())
+        total_mismatches += disallowed
+        details.append("NaN on %d element(s) but case does not allow NaN" % disallowed)
     a_inf = torch.isinf(a)
     e_inf = torch.isinf(e)
-    if bool((a_inf != e_inf).any()):
-        return (False, float("inf"), int((a_inf != e_inf).sum()), "infinity pattern mismatch")
-    sign_bad = a_inf & (torch.sign(a.double()) != torch.sign(e.double()))
-    if bool(sign_bad.any()):
-        return (False, float("inf"), int(sign_bad.sum()), "infinity sign mismatch")
+    inf_pattern_bad = int((a_inf != e_inf).sum())
+    if inf_pattern_bad:
+        total_mismatches += inf_pattern_bad
+        details.append("infinity pattern mismatch on %d element(s)" % inf_pattern_bad)
+    sign_bad = int((a_inf & e_inf & (torch.sign(a.double()) != torch.sign(e.double()))).sum())
+    if sign_bad:
+        total_mismatches += sign_bad
+        details.append("infinity sign mismatch on %d element(s)" % sign_bad)
     # compare every finite entry against tolerance (NaN-allowed cases too:
     # matching the NaN pattern never excuses differing finite values)
     finite = ~(a_nan | a_inf)
+    max_abs = 0.0
     if bool(finite.any()):
         af = a[finite].double()
         ef = e[finite].double()
         diff = (af - ef).abs()
         max_abs = float(diff.max())
         elem_ok = diff <= (atol + rtol * ef.abs())
-        mismatch_count = int((~elem_ok).sum())
-    else:
-        max_abs = 0.0
-        mismatch_count = 0
-    ok = mismatch_count == 0
-    return (ok, max_abs, mismatch_count, "" if ok else "%d element(s) differ beyond tolerance" % mismatch_count)
+        finite_bad = int((~elem_ok).sum())
+        if finite_bad:
+            total_mismatches += finite_bad
+            details.append("%d finite element(s) differ beyond tolerance" % finite_bad)
+    ok = total_mismatches == 0
+    return (ok, max_abs, total_mismatches, "" if ok else "; ".join(details))
 
 
 # ---------------------------------------------------------------------------
@@ -411,7 +450,9 @@ def build_receipt(
             "reference digest mismatch: requested %s but golden pins %s"
             % (reference_digest, golden.reference_digest)
         )
-    finite_max = [r.max_abs for r in results if r.max_abs == r.max_abs and r.max_abs not in (float("inf"), float("-inf"))]
+    finite_max = [r.max_abs for r in results if isinstance(r.max_abs, float) and math.isfinite(r.max_abs)]
+    counts = [r.mismatch_count for r in results]
+    mismatch_total: Optional[int] = None if any(c is None for c in counts) else sum(counts)
     receipt: Dict[str, Any] = {
         "schema": RECEIPT_SCHEMA,
         "when_utc": _utc_now(),
@@ -425,7 +466,7 @@ def build_receipt(
         "candidate_id": candidate_id,
         "candidate_digest": candidate_digest,
         "case_results": _case_results_payload(results),
-        "mismatch_count_total": sum(r.mismatch_count for r in results),
+        "mismatch_count_total": mismatch_total,
         "max_abs": max(finite_max) if finite_max else None,
     }
     return receipt
@@ -454,11 +495,33 @@ def write_receipt(receipt: Dict[str, Any], path: str) -> None:
             fh.write(payload.encode("utf-8"))
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_path, target)
-    except BaseException:
+        # atomic no-clobber publication: os.link fails with FileExistsError if
+        # a concurrent run created the target between the check and now
+        # (no TOCTOU window); the content is already fully written + fsynced
+        try:
+            os.link(tmp_path, target)
+        except FileExistsError:
+            raise DiffEqError(
+                "refusing to overwrite existing receipt %s (concurrent create "
+                "detected; append-only discipline)" % target
+            )
+        except OSError:
+            # platform without hardlinks (rare): exclusive-create fallback,
+            # still atomic against concurrent creation
+            try:
+                fd2 = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                raise DiffEqError(
+                    "refusing to overwrite existing receipt %s (concurrent "
+                    "create detected; append-only discipline)" % target
+                )
+            with os.fdopen(fd2, "wb") as fh:
+                fh.write(payload.encode("utf-8"))
+                fh.flush()
+                os.fsync(fh.fileno())
+    finally:
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
-        raise
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +553,10 @@ def _error_receipt(
         "reference_digest": reference_digest,
     }
     if output_receipt:
-        write_receipt(receipt, output_receipt)
+        try:
+            write_receipt(receipt, output_receipt)
+        except DiffEqError:
+            pass  # never mask the original failure with a receipt-write failure
     return GateResult(status="ERROR", receipt=receipt, results=())
 
 
@@ -515,7 +581,7 @@ def run_differential(
     """
     try:
         golden = load_golden(golden_path)
-    except DiffEqError as exc:
+    except Exception as exc:  # noqa: BLE001 - load_golden normalizes, be safe anyway
         return _error_receipt(
             "golden load failed: %s" % exc,
             golden_path=golden_path,
@@ -555,15 +621,18 @@ def run_differential(
                 )
             case_status = "PASS"
             case_max = 0.0
-            case_mismatch = 0
+            case_mismatch: Optional[int] = 0
             details: List[str] = []
             for name in sorted(case.expected.keys()):
                 ok, max_abs, mismatch_count, detail = compare_tensor(
                     outputs[name], case.expected[name], allows_nan=case.allows_nan
                 )
-                if max_abs not in (float("inf"), float("-inf")):
+                if isinstance(max_abs, float) and math.isfinite(max_abs):
                     case_max = max(case_max, max_abs)
-                case_mismatch += mismatch_count
+                if mismatch_count is None:
+                    case_mismatch = None  # incomparable: no meaningful count
+                elif case_mismatch is not None:
+                    case_mismatch += mismatch_count
                 if not ok:
                     details.append("%s: %s" % (name, detail))
             if details:
@@ -602,7 +671,7 @@ def self_differential(golden_path: str, output_receipt: Optional[str] = None) ->
 
     try:
         reference_digest = golden_reference_digest_of(golden_path)
-    except DiffEqError as exc:
+    except Exception as exc:  # noqa: BLE001 - ANY failure is an ERROR receipt
         return _error_receipt(
             "self-differential digest read failed: %s" % exc,
             golden_path=golden_path,
@@ -611,6 +680,25 @@ def self_differential(golden_path: str, output_receipt: Optional[str] = None) ->
             reference_digest=None,
             output_receipt=output_receipt,
         )
+    try:
+        return _self_differential_run(reference_adapter, golden_path, reference_digest, output_receipt)
+    except Exception as exc:  # noqa: BLE001 - the gate NEVER escapes with a raw traceback
+        return _error_receipt(
+            "self-differential crashed: %s" % exc,
+            golden_path=golden_path,
+            candidate_id=CANDIDATE_SELF_REFERENCE,
+            candidate_digest=None,
+            reference_digest=reference_digest,
+            output_receipt=output_receipt,
+        )
+
+
+def _self_differential_run(
+    reference_adapter,
+    golden_path: str,
+    reference_digest: str,
+    output_receipt: Optional[str],
+) -> GateResult:
     result = run_differential(
         reference_adapter,
         golden_path=golden_path,
@@ -639,8 +727,11 @@ def golden_reference_digest_of(golden_path: str) -> str:
     manifest_path = os.path.join(os.path.abspath(golden_path), "manifest.json")
     if not os.path.isfile(manifest_path):
         raise DiffEqError("manifest.json not found at %s" % manifest_path)
-    with open(manifest_path, "r", encoding="utf-8") as fh:
-        manifest = json.load(fh)
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    except Exception as exc:  # noqa: BLE001 - fail-closed on any read/parse error
+        raise DiffEqError("manifest unreadable/malformed at %s: %s" % (manifest_path, exc)) from exc
     digest = manifest.get("reference_digest")
     if not isinstance(digest, str) or not digest:
         raise DiffEqError("manifest has no reference_digest")

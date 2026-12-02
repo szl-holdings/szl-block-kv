@@ -82,7 +82,9 @@ def build_case_specs() -> List[Dict[str, Any]]:
     shuffled pages (mirrors the repo's own contract test), shared physical
     blocks across sequence tables (entry beyond active context), unequal
     multi-sequence batches, multiple head counts, and CPU dtypes float32 /
-    float64 / float16. All cases are noncausal: the v0 public API defines
+    float64 / float16 / bfloat16 (every dtype entry of the gate policy has a
+    case; complex is deliberately absent as untested). All cases are noncausal:
+    the v0 public API defines
     causal positions not at all, so causal=True fails closed and causal=False
     is the only defined path (used by every golden case and by the repo's own
     tests).

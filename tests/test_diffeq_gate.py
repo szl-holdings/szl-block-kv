@@ -338,11 +338,13 @@ def test_compare_infinities():
 def test_compare_shape_and_dtype_mismatch():
     a = torch.zeros(2, 2)
     b = torch.zeros(4)
-    ok, _, _, detail = compare_tensor(a, b)
+    ok, _, mismatches, detail = compare_tensor(a, b)
     assert not ok and "shape" in detail
+    assert mismatches is None  # incomparable: documented sentinel, never a fabricated count
     c = torch.zeros(2, 2, dtype=torch.float64)
-    ok, _, _, detail = compare_tensor(a, c)
+    ok, _, mismatches, detail = compare_tensor(a, c)
     assert not ok and "dtype" in detail
+    assert mismatches is None
 
 
 def test_compare_empty_tensors():
@@ -510,6 +512,70 @@ def test_self_differential_missing_golden_is_error_receipt(tmp_path):
 
     on_disk = json.loads((tmp_path / "err.json").read_text(encoding="utf-8"))
     assert on_disk["status"] == "ERROR"
+
+
+
+
+def test_simultaneous_failure_categories_all_counted():
+    """Round-2 amendment: no early exit hides simultaneous failures - NaN
+    pattern, infinity sign, and finite mismatches each contribute their
+    count in a single comparison."""
+    a = torch.tensor([float("nan"), float("inf"), 1.0])
+    e = torch.tensor([1.0, float("-inf"), 2.0])
+    ok, _, mismatches, detail = compare_tensor(a, e)
+    assert not ok
+    assert mismatches == 3  # NaN pattern + inf sign + finite tolerance
+    assert "NaN pattern" in detail and "infinity sign" in detail and "finite" in detail
+
+
+def test_input_metadata_tamper_detected(fresh_golden, tmp_path):
+    """Round-2 amendment: manifest input metadata (dtype/shape) is checked
+    against the actual tensors even when the canonical hashes still match
+    (the hashes cover tensor bytes; the manifest meta is checked separately)."""
+    import json as _json
+    import shutil
+
+    out, _manifest = fresh_golden
+    tampered = tmp_path / "v1"
+    shutil.copytree(out, tampered)
+    mpath = tampered / "manifest.json"
+    m = _json.loads(mpath.read_text(encoding="utf-8"))
+    first = sorted(m["cases"])[0]
+    m["cases"][first]["dtypes"]["q"] = "torch.float64"  # forge metadata only
+    mpath.write_text(_json.dumps(m, indent=2, sort_keys=True), encoding="utf-8")
+    with pytest.raises(DiffEqError):
+        load_golden(str(tampered))
+
+
+def test_params_metadata_tamper_detected(fresh_golden, tmp_path):
+    import json as _json
+    import shutil
+
+    out, _manifest = fresh_golden
+    tampered = tmp_path / "v1"
+    shutil.copytree(out, tampered)
+    mpath = tampered / "manifest.json"
+    m = _json.loads(mpath.read_text(encoding="utf-8"))
+    first = sorted(m["cases"])[0]
+    m["cases"][first]["params"] = dict(m["cases"][first]["params"], seed=99999)
+    mpath.write_text(_json.dumps(m, indent=2, sort_keys=True), encoding="utf-8")
+    with pytest.raises(DiffEqError):
+        load_golden(str(tampered))
+
+
+def test_malformed_manifest_is_diffeq_error_not_traceback(tmp_path):
+    """Round-2 amendment: any load failure (malformed JSON, unreadable file)
+    is normalized to DiffEqError - the gate never escapes with a raw
+    traceback, and self_differential turns it into an ERROR receipt."""
+    gdir = tmp_path / "broken"
+    gdir.mkdir()
+    (gdir / "manifest.json").write_text("{not valid json", encoding="utf-8")
+    (gdir / "vectors.pt").write_bytes(b"garbage")
+    with pytest.raises(DiffEqError):
+        load_golden(str(gdir))
+    result = self_differential(str(gdir), output_receipt=str(tmp_path / "err.json"))
+    assert result.status == "ERROR"
+    assert result.receipt["status"] == "ERROR"
 
 
 def test_bfloat16_case_in_committed_golden():

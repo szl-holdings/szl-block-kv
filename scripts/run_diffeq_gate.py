@@ -85,8 +85,12 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     if args.self_reference:
-        # self_differential never raises: every failure is an ERROR GateResult
-        result = self_differential(args.golden, output_receipt=args.receipt)
+        # self_differential never raises: every failure is an ERROR GateResult;
+        # this except belt is the last-resort boundary (e.g. receipt I/O)
+        try:
+            result = self_differential(args.golden, output_receipt=args.receipt)
+        except Exception as exc:  # noqa: BLE001 - fail-closed, never a traceback
+            return _error_exit("self-reference mode crashed: %s" % exc, args)
         print(json.dumps(result.receipt, indent=2, sort_keys=True))
         return 0 if result.status == "PASS" else 1
 
@@ -104,21 +108,25 @@ def main(argv=None) -> int:
     except DiffEqError as exc:
         return _error_exit("golden pre-verification failed: %s" % exc, args)
 
-    # 2. only now import and execute candidate code
+    # 2. only now import and execute candidate code (ANY import/factory
+    #    failure - ImportError, RuntimeError, syntax error - is ERROR)
     try:
         candidate = load_candidate_factory(args.candidate_module, args.candidate_factory)
-    except DiffEqError as exc:
+    except Exception as exc:  # noqa: BLE001 - candidate code, never a traceback
         return _error_exit("candidate load failed: %s" % exc, args)
 
     # 3. run the gate
-    result = run_differential(
-        candidate,
-        golden_path=args.golden,
-        candidate_id=args.candidate_id or args.candidate_module,
-        candidate_digest=args.candidate_digest,
-        reference_digest=args.reference_digest,
-        output_receipt=args.receipt,
-    )
+    try:
+        result = run_differential(
+            candidate,
+            golden_path=args.golden,
+            candidate_id=args.candidate_id or args.candidate_module,
+            candidate_digest=args.candidate_digest,
+            reference_digest=args.reference_digest,
+            output_receipt=args.receipt,
+        )
+    except Exception as exc:  # noqa: BLE001 - gate crash is ERROR, receipt kept
+        return _error_exit("gate run crashed: %s" % exc, args)
     print(json.dumps(result.receipt, indent=2, sort_keys=True))
     return 0 if result.status == "PASS" else 1
 
@@ -128,4 +136,7 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except DiffEqError as exc:
         print("diffeq-gate: fail-closed error: %s" % exc, file=sys.stderr)
+        raise SystemExit(1)
+    except Exception as exc:  # noqa: BLE001 - absolute last resort
+        print("diffeq-gate: unexpected failure: %s" % exc, file=sys.stderr)
         raise SystemExit(1)
