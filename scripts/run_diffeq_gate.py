@@ -96,7 +96,10 @@ def _run(args) -> int:
         try:
             result = self_differential(args.golden, output_receipt=args.receipt)
         except Exception as exc:  # noqa: BLE001 - fail-closed, never a traceback
-            return _error_exit("self-reference mode crashed: %s" % exc, args)
+            # the runner owns the receipt path; never retry/clobber it
+            return _error_exit(
+                "self-reference mode crashed: %s" % exc, args, receipt_written=bool(args.receipt)
+            )
         print(json.dumps(result.receipt, indent=2, sort_keys=True))
         return 0 if result.status == "PASS" else 1
 

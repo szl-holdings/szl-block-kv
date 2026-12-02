@@ -519,7 +519,12 @@ def write_receipt(receipt: Dict[str, Any], path: str) -> None:
             )
     finally:
         if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                # a leftover .tmp is acceptable; a cleanup failure must never
+                # mask a successful publication or flip a published verdict
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -725,7 +730,17 @@ def _self_differential_run(
             ]
             result = GateResult(status="FAIL", receipt=receipt, results=result.results)
     if output_receipt:
-        write_receipt(result.receipt, output_receipt)
+        try:
+            write_receipt(result.receipt, output_receipt)
+        except Exception as exc:  # noqa: BLE001 - receipt I/O failure is ERROR,
+            return _error_receipt(  # never a traceback, never a same-path retry
+                "receipt write failed: %s" % exc,
+                golden_path=golden_path,
+                candidate_id=CANDIDATE_SELF_REFERENCE,
+                candidate_digest=None,
+                reference_digest=reference_digest,
+                output_receipt=None,
+            )
     return result
 
 
