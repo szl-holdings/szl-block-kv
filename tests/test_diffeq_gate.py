@@ -356,3 +356,168 @@ def test_receipt_atomic_no_tmp_left(fresh_golden, tmp_path):
     write_receipt(receipt, str(tmp_path / "r.json"))
     leftovers = [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
     assert leftovers == []
+
+
+# ---------------------------------------------------------------------------
+# adjudication round-2 regressions (Kimi diff review 2026-12-01)
+# ---------------------------------------------------------------------------
+
+def test_nan_allowed_does_not_excuse_finite_mismatch():
+    """Defect 1 regression: matching the NaN pattern never excuses differing
+    finite values on an allows_nan case."""
+    a = torch.tensor([float("nan"), 1.0, 2.0])
+    e = torch.tensor([float("nan"), 1.0, 9.0])
+    ok, _, mismatches, _detail = compare_tensor(a, e, allows_nan=True)
+    assert not ok and mismatches >= 1
+    # identical finite values still pass
+    ok, max_abs, mismatches, _detail = compare_tensor(a, a.clone(), allows_nan=True)
+    assert ok and max_abs == 0.0 and mismatches == 0
+
+
+def test_severity_monotone_error_not_downgraded(fresh_golden):
+    """Defect 2 regression: an early ERROR is never downgraded by a later
+    FAIL (and a FAIL is never downgraded by a later PASS)."""
+    out, _manifest = fresh_golden
+    seen = {"n": 0}
+
+    def flaky(case):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            raise RuntimeError("first case explodes")
+        outputs = reference_adapter(case)
+        bad = outputs["out"].clone().float()
+        bad[..., 0] = bad[..., 0] + 1e-3
+        return {"out": bad.to(outputs["out"].dtype)}
+
+    result = run_differential(
+        flaky,
+        golden_path=str(out),
+        candidate_id="error-then-fail",
+        candidate_digest=None,
+        reference_digest=DEFAULT_REFERENCE_DIGEST,
+    )
+    assert result.status == "ERROR"
+    statuses = [c["status"] for c in result.receipt["case_results"]]
+    assert statuses[0] == "ERROR"
+    assert "FAIL" in statuses or "PASS" in statuses
+
+
+def test_candidate_mapping_accepted(fresh_golden):
+    """Defect 3: the contract says Mapping; a non-dict Mapping of tensors is
+    valid candidate output (materialized to dict internally)."""
+    import types
+
+    out, _manifest = fresh_golden
+
+    def mapping_candidate(case):
+        return types.MappingProxyType(reference_adapter(case))
+
+    result = run_differential(
+        mapping_candidate,
+        golden_path=str(out),
+        candidate_id="mapping-candidate",
+        candidate_digest=None,
+        reference_digest=DEFAULT_REFERENCE_DIGEST,
+    )
+    assert result.status == "PASS"
+
+
+def test_integer_true_mismatch_count():
+    a = torch.tensor([1, 2, 3])
+    b = torch.tensor([1, 2, 4])
+    ok, _, mismatches, _detail = compare_tensor(a, b)
+    assert not ok and mismatches == 1
+    c = torch.tensor([9, 9, 9])
+    ok, _, mismatches, _detail = compare_tensor(a, c)
+    assert not ok and mismatches == 3
+
+
+def test_input_tamper_detected(fresh_golden, tmp_path):
+    """Defect 5 regression: mutating an INPUT tensor and re-forging the
+    manifest file hash is still caught by the per-case canonical hash
+    (params + inputs + expected)."""
+    import json as _json
+    import shutil
+
+    out, _manifest = fresh_golden
+    tampered = tmp_path / "v1"
+    shutil.copytree(out, tampered)
+    vectors = tampered / "vectors.pt"
+    blob = torch.load(vectors, map_location="cpu", weights_only=True)
+    blob["cases"][0]["inputs"]["q"] = blob["cases"][0]["inputs"]["q"] + 0.125
+    torch.save(blob, vectors)
+    mpath = tampered / "manifest.json"
+    m = _json.loads(mpath.read_text(encoding="utf-8"))
+    import hashlib as _h
+
+    m["vectors_sha256"] = _h.sha256(vectors.read_bytes()).hexdigest()
+    mpath.write_text(_json.dumps(m, indent=2, sort_keys=True), encoding="utf-8")
+    with pytest.raises(DiffEqError):
+        load_golden(str(tampered))
+
+
+def test_case_count_drift_detected(fresh_golden, tmp_path):
+    import json as _json
+    import shutil
+
+    out, _manifest = fresh_golden
+    tampered = tmp_path / "v1"
+    shutil.copytree(out, tampered)
+    mpath = tampered / "manifest.json"
+    m = _json.loads(mpath.read_text(encoding="utf-8"))
+    m["case_count"] = m["case_count"] + 1
+    mpath.write_text(_json.dumps(m, indent=2, sort_keys=True), encoding="utf-8")
+    with pytest.raises(DiffEqError):
+        load_golden(str(tampered))
+
+
+def test_manifest_extra_case_entry_detected(fresh_golden, tmp_path):
+    """Defect 6 regression: manifest/vectors case-id SET equality is enforced;
+    a stale extra manifest entry is a hard error."""
+    import json as _json
+    import shutil
+
+    out, _manifest = fresh_golden
+    tampered = tmp_path / "v1"
+    shutil.copytree(out, tampered)
+    mpath = tampered / "manifest.json"
+    m = _json.loads(mpath.read_text(encoding="utf-8"))
+    m["cases"]["s99-ghost"] = dict(m["cases"][sorted(m["cases"])[0]])
+    mpath.write_text(_json.dumps(m, indent=2, sort_keys=True), encoding="utf-8")
+    with pytest.raises(DiffEqError):
+        load_golden(str(tampered))
+
+
+def test_write_receipt_refuses_overwrite(tmp_path):
+    """Defect 14 regression: receipts are promotion evidence; a second write
+    to the same path is refused, never a silent clobber."""
+    path = tmp_path / "r.json"
+    write_receipt({"schema": DIFFEQ_RECEIPT_SCHEMA, "status": "PASS"}, str(path))
+    with pytest.raises(DiffEqError):
+        write_receipt({"schema": DIFFEQ_RECEIPT_SCHEMA, "status": "FAIL"}, str(path))
+    import json
+
+    assert json.loads(path.read_text(encoding="utf-8"))["status"] == "PASS"
+
+
+def test_self_differential_missing_golden_is_error_receipt(tmp_path):
+    """Defect 4 regression: no failure path escapes as an uncaught exception;
+    a missing golden yields an ERROR GateResult with a receipt."""
+    result = self_differential(str(tmp_path / "absent"), output_receipt=str(tmp_path / "err.json"))
+    assert result.status == "ERROR"
+    assert result.receipt["status"] == "ERROR"
+    import json
+
+    on_disk = json.loads((tmp_path / "err.json").read_text(encoding="utf-8"))
+    assert on_disk["status"] == "ERROR"
+
+
+def test_bfloat16_case_in_committed_golden():
+    """Defect 10 regression: every dtype policy entry is exercised by a
+    committed golden case (bfloat16 included)."""
+    golden = load_golden(str(COMMITTED_GOLDEN))
+    ids = {c.case_id for c in golden.cases}
+    assert "s15-bfloat16" in ids
+    dtypes = {str(c.expected["out"].dtype) for c in golden.cases}
+    assert dtypes >= {"torch.float32", "torch.float64", "torch.float16", "torch.bfloat16"}
+

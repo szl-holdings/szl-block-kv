@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # C-1 differential-equivalence gate: golden vectors + self-differential in CI.
 # Mirrors kernel-smoke (pinned action SHAs, ubuntu-24.04, py3.12, CPU torch).
+# torch and pytest are PINNED: bit-exact self-differential depends on stable
+# CPU kernels, and an unpinned upgrade could mask drift or fake a red gate.
 name: diffeq-gate
 
 on:
@@ -34,8 +36,8 @@ jobs:
           python-version: "3.12"
           check-latest: false
 
-      - name: Install pytest and CPU torch
-        run: python -m pip install pytest torch
+      - name: Install PINNED pytest and CPU torch
+        run: python -m pip install pytest==8.4.2 torch==2.15.0
 
       - name: Gate tests (tamper, fail-closed, receipt discipline)
         run: python -m pytest tests/test_diffeq_gate.py tests/test_diffeq_receipt.py -q --tb=short

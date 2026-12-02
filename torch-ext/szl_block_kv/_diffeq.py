@@ -3,13 +3,16 @@
 Gate contract (STATE-MAP invariant): any future kernel (Triton or otherwise)
 must demonstrate bit-exact differential equivalence against the pinned CPU
 reference on review-pinned golden vectors BEFORE promotion. This module is
-the gate itself: it loads a golden set, executes a candidate adapter, compares
-per-dtype with zero tolerance (bit-exact), and emits an immutable receipt.
+the gate itself: it loads a golden set (fully hash-verified - inputs, params,
+and expected outputs - BEFORE any candidate executes), executes a candidate
+adapter, compares per-dtype with zero tolerance (bit-exact), and emits a
+receipt that is strict-JSON-clean and never overwritten.
 
-No-claims: this module NEVER imports Triton at module scope (or anywhere).
-The candidate is injected as a callable; the gate measures, it does not
-assert (DOC-TRUTH). Failed comparisons are never relabeled (NO-FAKED-GREEN).
-Receipts are append-only artifacts written atomically (RECEIPT-UNIQUENESS).
+Verdicts are severity-monotone: ERROR > FAIL > PASS; an earlier severe verdict
+is never downgraded by a later case. Failed results are immutable and never
+relabeled (NO-FAKED-GREEN). Status is measured, not asserted (DOC-TRUTH).
+
+No-claims: this module NEVER imports Triton (module scope or anywhere).
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ import hashlib
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -28,17 +32,17 @@ RECEIPT_SCHEMA = "szl.diffeq.receipt.v1"
 CANDIDATE_SELF_REFERENCE = "self-reference"
 
 #: Per-dtype (atol, rtol). All zeros: the C-1 gate is bit-exact by design.
-#: No cross-dtype casting is ever performed to make a comparison pass.
+#: Supported CPU dtypes are exactly the ones the golden case matrix covers
+#: (see szl_block_kv._diffeq_vectors.build_case_specs); complex tensors are
+#: NOT part of the v0 public contract and are deliberately absent.
 DTYPE_POLICY: Dict[str, Tuple[float, float]] = {
     "torch.float64": (0.0, 0.0),
     "torch.float32": (0.0, 0.0),
     "torch.float16": (0.0, 0.0),
     "torch.bfloat16": (0.0, 0.0),
-    "torch.complex64": (0.0, 0.0),
-    "torch.complex128": (0.0, 0.0),
 }
 
-#: Integer / boolean tensors use torch.equal (exact match), no tolerance.
+_STATUS_RANK = {"PASS": 0, "FAIL": 1, "ERROR": 2}
 
 
 class DiffEqError(RuntimeError):
@@ -53,7 +57,7 @@ class DiffEqError(RuntimeError):
 class CaseResult:
     case_id: str
     status: str  # "PASS" | "FAIL" | "ERROR"
-    max_abs: float  # float64 diagnostic; exact 0.0 on self-differential PASS
+    max_abs: float  # float64 diagnostic; exactly 0.0 on self-differential PASS
     mismatch_count: int
     detail: str
 
@@ -81,32 +85,61 @@ def _metadata_json(case_id: str, tensor_name: str, tensor: torch.Tensor) -> byte
 
 
 def canonical_tensor_bytes(case_id: str, tensor_name: str, tensor: torch.Tensor) -> bytes:
-    """Canonical byte stream: metadata JSON || contiguous raw bytes."""
+    """Canonical byte stream for one tensor: metadata JSON || contiguous bytes."""
     if not isinstance(tensor, torch.Tensor):
         raise DiffEqError(
             "case %s tensor %r is not a torch.Tensor (got %s)"
             % (case_id, tensor_name, type(tensor).__name__)
         )
     contiguous = tensor.detach().to("cpu").contiguous()
-    return _metadata_json(case_id, tensor_name, contiguous) + contiguous.numpy().tobytes()
+    # raw little-endian byte view: dtype-agnostic (numpy has no bfloat16),
+    # and byte-identical to numpy tobytes() for every numpy-supported dtype
+    raw = contiguous.reshape(-1).view(torch.uint8).numpy().tobytes()
+    return _metadata_json(case_id, tensor_name, contiguous) + raw
+
+
+def _params_json(params: Dict[str, Any]) -> bytes:
+    return json.dumps(params, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def canonical_case_sha256(case_id: str, tensors: Dict[str, torch.Tensor]) -> str:
-    """SHA-256 over the canonical stream of a case: metadata+bytes per output
-    tensor, hashed in sorted tensor-name order (ORDER-INDEPENDENCE for
-    writers; the reader verifies the same construction)."""
+def canonical_case_sha256(
+    case_id: str,
+    inputs: Dict[str, torch.Tensor],
+    params: Dict[str, Any],
+    expected: Dict[str, torch.Tensor],
+) -> str:
+    """SHA-256 over the FULL canonical stream of a case: params JSON, then
+    every input tensor and every expected output tensor in sorted name order.
+    Inputs are part of the pinned golden: tampering with what a candidate is
+    fed is detectable exactly like tampering with expected outputs."""
     stream = hashlib.sha256()
-    for name in sorted(tensors.keys()):
-        stream.update(canonical_tensor_bytes(case_id, name, tensors[name]))
+    stream.update(_params_json(params))
+    for name in sorted(inputs.keys()):
+        stream.update(canonical_tensor_bytes(case_id, name, inputs[name]))
+    for name in sorted(expected.keys()):
+        stream.update(canonical_tensor_bytes(case_id, name, expected[name]))
     return stream.hexdigest()
 
 
+def _finite_or_none(value: float) -> Optional[float]:
+    """Strict-JSON-clean serialization: non-finite floats become None."""
+    if value is None:
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return f
+
+
 # ---------------------------------------------------------------------------
-# golden loading (fail-closed)
+# golden loading (fail-closed, fully hash-verified before any candidate runs)
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -128,11 +161,13 @@ class GoldenSet:
 
 
 def load_golden(path: str) -> GoldenSet:
-    """Load and fully verify a golden set before any candidate executes.
+    """Load and fully verify a golden set.
 
-    Every integrity failure raises DiffEqError (fail-closed): missing files,
-    hash mismatch, duplicate case ids, malformed manifest, or a golden
-    produced against a different reference digest.
+    Every failure raises DiffEqError (fail-closed): missing files, file hash
+    mismatch, duplicate or unknown case ids, case-count drift, manifest
+    metadata disagreement (output names / dtypes / shapes), per-case hash
+    mismatch (params + inputs + expected), canonical-stream mismatch, or a
+    golden produced against a different reference digest.
     """
     gdir = os.path.abspath(path)
     manifest_path = os.path.join(gdir, "manifest.json")
@@ -167,6 +202,12 @@ def load_golden(path: str) -> GoldenSet:
     manifest_cases = manifest.get("cases")
     if not isinstance(manifest_cases, dict):
         raise DiffEqError("manifest cases section missing")
+    if manifest.get("case_count") != len(raw_cases):
+        raise DiffEqError(
+            "case_count drift: manifest %r != %d cases in vectors.pt"
+            % (manifest.get("case_count"), len(raw_cases))
+        )
+    vector_ids = set()
     seen: set = set()
     parsed: List[GoldenCase] = []
     for raw in raw_cases:
@@ -178,38 +219,59 @@ def load_golden(path: str) -> GoldenSet:
         if case_id in seen:
             raise DiffEqError("duplicate golden case_id %r" % case_id)
         seen.add(case_id)
+        vector_ids.add(case_id)
         inputs = raw.get("inputs")
         expected = raw.get("expected")
-        if not isinstance(inputs, dict) or not isinstance(expected, dict) or not expected:
+        if not isinstance(inputs, dict) or not inputs or not isinstance(expected, dict) or not expected:
             raise DiffEqError("golden case %s missing inputs/expected tensors" % case_id)
         for mapping, label in ((inputs, "inputs"), (expected, "expected")):
             for name, tensor in mapping.items():
                 if not isinstance(tensor, torch.Tensor):
                     raise DiffEqError("case %s %s[%r] is not a tensor" % (case_id, label, name))
+        params = raw.get("params")
+        if not isinstance(params, dict):
+            raise DiffEqError("golden case %s has no params mapping" % case_id)
         recorded = manifest_cases.get(case_id)
         if not isinstance(recorded, dict):
             raise DiffEqError("manifest has no recorded entry for case %r" % case_id)
-        actual_sha = canonical_case_sha256(case_id, expected)
+        actual_sha = canonical_case_sha256(case_id, inputs, params, expected)
         if recorded.get("case_sha256") != actual_sha:
             raise DiffEqError(
-                "case %s expected-tensor sha256 mismatch: manifest %r != actual %s"
-                % (case_id, recorded.get("case_sha256"), actual_sha)
+                "case %s canonical sha256 mismatch (params+inputs+expected): "
+                "manifest %r != actual %s" % (case_id, recorded.get("case_sha256"), actual_sha)
             )
+        if sorted(recorded.get("output_names", [])) != sorted(expected.keys()):
+            raise DiffEqError("case %s manifest output_names disagree with vectors.pt" % case_id)
+        if sorted(recorded.get("input_names", [])) != sorted(inputs.keys()):
+            raise DiffEqError("case %s manifest input_names disagree with vectors.pt" % case_id)
+        for name, tensor in expected.items():
+            if recorded.get("dtypes", {}).get(name) != str(tensor.dtype):
+                raise DiffEqError("case %s output %s dtype disagrees with manifest" % (case_id, name))
+            if list(recorded.get("shapes", {}).get(name, [])) != list(tensor.shape):
+                raise DiffEqError("case %s output %s shape disagrees with manifest" % (case_id, name))
         parsed.append(
             GoldenCase(
                 case_id=case_id,
                 inputs=inputs,
                 expected=expected,
                 allows_nan=bool(raw.get("allows_nan", False)),
-                params=dict(raw.get("params", {})),
+                params=params,
             )
+        )
+    if vector_ids != set(manifest_cases.keys()):
+        extra = sorted(set(manifest_cases.keys()) - vector_ids)
+        missing = sorted(vector_ids - set(manifest_cases.keys()))
+        raise DiffEqError(
+            "case-id set mismatch between manifest and vectors.pt: extra=%s missing=%s"
+            % (extra, missing)
         )
     stream_sha = manifest.get("canonical_stream_sha256")
     recomputed = _sha256(
         b"".join(
-            canonical_tensor_bytes(c.case_id, name, c.expected[name])
+            _params_json(c.params)
+            + b"".join(canonical_tensor_bytes(c.case_id, n, c.inputs[n]) for n in sorted(c.inputs))
+            + b"".join(canonical_tensor_bytes(c.case_id, n, c.expected[n]) for n in sorted(c.expected))
             for c in parsed
-            for name in sorted(c.expected.keys())
         )
     )
     if stream_sha != recomputed:
@@ -244,14 +306,16 @@ def compare_tensor(
     """Compare actual vs expected. Returns (ok, max_abs, mismatch_count, detail).
 
     Ordering of checks (fail-closed):
-      1. both are tensors; identical keys handled by the caller;
-      2. identical dtype and shape (no cross-dtype casting to pass);
-      3. integers / booleans: torch.equal (exact);
-      4. floats/complex per-dtype atol/rtol from DTYPE_POLICY (all 0.0:
-         bit-exact); NaN counts as equal only if the case sets allows_nan;
+      1. both are tensors; identical dtype and shape (NO cross-dtype casting
+         to pass, ever);
+      2. integers / booleans: exact element-wise comparison with the TRUE
+         count of differing elements;
+      3. floats per-dtype atol/rtol from DTYPE_POLICY (all 0.0: bit-exact);
+         NaN counts as equal only if the case sets allows_nan - and even
+         then every FINITE element must still match within tolerance;
          infinities must match exactly including sign;
-      5. mismatch_count = number of failing elements; max_abs is a
-         float64 diagnostic ONLY, never a pass criterion.
+      4. mismatch_count = number of failing elements; max_abs is a float64
+         diagnostic ONLY, never a pass criterion.
     """
     policy = DTYPE_POLICY if dtype_policy is None else dtype_policy
     if not isinstance(actual, torch.Tensor) or not isinstance(expected, torch.Tensor):
@@ -263,9 +327,15 @@ def compare_tensor(
     if actual.numel() == 0:
         return (True, 0.0, 0, "empty")
     if not (actual.dtype.is_floating_point or actual.dtype.is_complex):
-        # integers and booleans: exact torch.equal, no tolerance
-        ok = bool(torch.equal(actual, expected))
-        return (ok, 0.0 if ok else float("inf"), 0 if ok else 1, "integer/bool torch.equal=%s" % ok)
+        # integers and booleans: exact element-wise, real mismatch count
+        differing = int((actual != expected).sum())
+        ok = differing == 0
+        return (
+            ok,
+            0.0 if ok else float("inf"),
+            differing,
+            "" if ok else "%d element(s) differ (integer/bool exact match)" % differing,
+        )
     key = str(actual.dtype)
     if key not in policy:
         return (False, float("inf"), actual.numel(), "no dtype policy for %s" % key)
@@ -276,21 +346,17 @@ def compare_tensor(
     e_nan = torch.isnan(e)
     if bool((a_nan ^ e_nan).any()):
         return (False, float("inf"), int((a_nan ^ e_nan).sum()), "NaN pattern mismatch")
-    if bool(a_nan.any()):
-        if not allows_nan:
-            return (False, float("inf"), int(a_nan.sum()), "NaN present but case does not allow NaN")
-        finite_mask = ~a_nan
-        diff = (a[finite_mask].double() - e[finite_mask].double()).abs()
-        max_abs = float(diff.max()) if diff.numel() else 0.0
-        return (True, max_abs, 0, "NaN pattern equal and case allows NaN")
+    if bool(a_nan.any()) and not allows_nan:
+        return (False, float("inf"), int(a_nan.sum()), "NaN present but case does not allow NaN")
     a_inf = torch.isinf(a)
     e_inf = torch.isinf(e)
     if bool((a_inf != e_inf).any()):
         return (False, float("inf"), int((a_inf != e_inf).sum()), "infinity pattern mismatch")
-    if bool((a_inf & (torch.sign(a.double()) != torch.sign(e.double()))).any()):
-        bad = int((a_inf & (torch.sign(a.double()) != torch.sign(e.double()))).sum())
-        return (False, float("inf"), bad, "infinity sign mismatch")
-    # compare only finite entries; matching infinities (same sign) are equal
+    sign_bad = a_inf & (torch.sign(a.double()) != torch.sign(e.double()))
+    if bool(sign_bad.any()):
+        return (False, float("inf"), int(sign_bad.sum()), "infinity sign mismatch")
+    # compare every finite entry against tolerance (NaN-allowed cases too:
+    # matching the NaN pattern never excuses differing finite values)
     finite = ~(a_nan | a_inf)
     if bool(finite.any()):
         af = a[finite].double()
@@ -307,11 +373,28 @@ def compare_tensor(
 
 
 # ---------------------------------------------------------------------------
-# receipts (atomic, append-only, immutable)
+# receipts (atomic, append-only, strict-JSON-clean, never overwritten)
 # ---------------------------------------------------------------------------
 
 def _utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def _torch_version() -> str:
+    return str(torch.__version__)
+
+
+def _case_results_payload(results: List[CaseResult]) -> List[Dict[str, Any]]:
+    return [
+        {
+            "case_id": r.case_id,
+            "status": r.status,
+            "max_abs": _finite_or_none(r.max_abs),
+            "mismatch_count": r.mismatch_count,
+            "detail": r.detail,
+        }
+        for r in results
+    ]
 
 
 def build_receipt(
@@ -328,10 +411,12 @@ def build_receipt(
             "reference digest mismatch: requested %s but golden pins %s"
             % (reference_digest, golden.reference_digest)
         )
+    finite_max = [r.max_abs for r in results if r.max_abs == r.max_abs and r.max_abs not in (float("inf"), float("-inf"))]
     receipt: Dict[str, Any] = {
         "schema": RECEIPT_SCHEMA,
         "when_utc": _utc_now(),
         "status": status,
+        "torch_version": _torch_version(),
         "golden_path": golden.path,
         "golden_vectors_sha256": golden.vectors_sha256,
         "golden_canonical_stream_sha256": golden.manifest.get("canonical_stream_sha256"),
@@ -339,38 +424,30 @@ def build_receipt(
         "golden_reference_digest": golden.reference_digest,
         "candidate_id": candidate_id,
         "candidate_digest": candidate_digest,
-        "case_results": [
-            {
-                "case_id": r.case_id,
-                "status": r.status,
-                "max_abs": r.max_abs,
-                "mismatch_count": r.mismatch_count,
-                "detail": r.detail,
-            }
-            for r in results
-        ],
+        "case_results": _case_results_payload(results),
+        "mismatch_count_total": sum(r.mismatch_count for r in results),
+        "max_abs": max(finite_max) if finite_max else None,
     }
-    if status == "PASS":
-        receipt["max_abs"] = max((r.max_abs for r in results), default=0.0)
-        receipt["mismatch_count_total"] = sum(r.mismatch_count for r in results)
-    else:
-        receipt["max_abs"] = max(
-            (r.max_abs for r in results if r.max_abs != float("inf")), default=float("inf")
-        )
-        receipt["mismatch_count_total"] = sum(r.mismatch_count for r in results)
     return receipt
 
 
 def write_receipt(receipt: Dict[str, Any], path: str) -> None:
-    """Atomically persist a receipt: tempfile in the target directory, fsync,
-    os.replace. The receipt on disk is immutable once written; re-running the
-    gate writes a NEW file (or overwrites only when the caller names the same
-    path for a fresh measurement - the content always reflects the measured
-    run, never an edited verdict)."""
+    """Atomically persist a receipt and REFUSE to overwrite an existing file.
+
+    Receipts are promotion evidence: clobbering a previous run's receipt at
+    the same path is refused (append-only discipline). Each run names its own
+    receipt path. tempfile in the target directory + fsync + os.replace; a
+    crash never leaves a partial receipt or a stray .tmp behind.
+    """
     target = os.path.abspath(path)
     directory = os.path.dirname(target) or "."
+    if os.path.exists(target):
+        raise DiffEqError(
+            "refusing to overwrite existing receipt %s (append-only discipline; "
+            "each run writes a new receipt path)" % target
+        )
     os.makedirs(directory, exist_ok=True)
-    payload = json.dumps(receipt, sort_keys=True, indent=2) + "\n"
+    payload = json.dumps(receipt, sort_keys=True, indent=2, allow_nan=False) + "\n"
     fd, tmp_path = tempfile.mkstemp(prefix=".diffeq-receipt-", suffix=".tmp", dir=directory)
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -388,6 +465,35 @@ def write_receipt(receipt: Dict[str, Any], path: str) -> None:
 # gate runners
 # ---------------------------------------------------------------------------
 
+def _worse(current: str, candidate: str) -> str:
+    return candidate if _STATUS_RANK[candidate] > _STATUS_RANK[current] else current
+
+
+def _error_receipt(
+    message: str,
+    *,
+    golden_path: Optional[str],
+    candidate_id: str,
+    candidate_digest: Optional[str],
+    reference_digest: Optional[str],
+    output_receipt: Optional[str] = None,
+) -> GateResult:
+    receipt: Dict[str, Any] = {
+        "schema": RECEIPT_SCHEMA,
+        "when_utc": _utc_now(),
+        "status": "ERROR",
+        "torch_version": _torch_version(),
+        "error": message,
+        "golden_path": os.path.abspath(golden_path) if golden_path else None,
+        "candidate_id": candidate_id,
+        "candidate_digest": candidate_digest,
+        "reference_digest": reference_digest,
+    }
+    if output_receipt:
+        write_receipt(receipt, output_receipt)
+    return GateResult(status="ERROR", receipt=receipt, results=())
+
+
 def run_differential(
     candidate: Callable[[GoldenCase], Dict[str, torch.Tensor]],
     *,
@@ -399,52 +505,47 @@ def run_differential(
 ) -> GateResult:
     """Execute the candidate on every golden case and compare bit-exactly.
 
-    Verdicts:
+    Verdicts (severity-monotone; an earlier severe verdict is never
+    downgraded by a later case):
       PASS  - every case compared equal under the dtype policy;
       FAIL  - at least one comparison mismatched (measured, immutable);
-      ERROR - golden integrity failure or candidate contract violation
-              (exception, missing/extra output names). ERROR is fail-closed:
-              it is never downgraded to PASS.
+      ERROR - golden integrity failure, reference-digest mismatch, or
+              candidate contract violation (exception, non-Mapping output,
+              missing/extra output names). ERROR outranks FAIL.
     """
     try:
         golden = load_golden(golden_path)
     except DiffEqError as exc:
-        receipt = {
-            "schema": RECEIPT_SCHEMA,
-            "when_utc": _utc_now(),
-            "status": "ERROR",
-            "error": "golden load failed: %s" % exc,
-            "golden_path": os.path.abspath(golden_path),
-            "candidate_id": candidate_id,
-            "candidate_digest": candidate_digest,
-            "reference_digest": reference_digest,
-        }
-        if output_receipt:
-            write_receipt(receipt, output_receipt)
-        return GateResult(status="ERROR", receipt=receipt, results=())
-
+        return _error_receipt(
+            "golden load failed: %s" % exc,
+            golden_path=golden_path,
+            candidate_id=candidate_id,
+            candidate_digest=candidate_digest,
+            reference_digest=reference_digest,
+            output_receipt=output_receipt,
+        )
     if reference_digest != golden.reference_digest:
-        receipt = {
-            "schema": RECEIPT_SCHEMA,
-            "when_utc": _utc_now(),
-            "status": "ERROR",
-            "error": "reference digest mismatch: requested %s but golden pins %s"
+        return _error_receipt(
+            "reference digest mismatch: requested %s but golden pins %s"
             % (reference_digest, golden.reference_digest),
-            "golden_path": golden.path,
-            "candidate_id": candidate_id,
-            "candidate_digest": candidate_digest,
-            "reference_digest": reference_digest,
-        }
-        if output_receipt:
-            write_receipt(receipt, output_receipt)
-        return GateResult(status="ERROR", receipt=receipt, results=())
+            golden_path=golden_path,
+            candidate_id=candidate_id,
+            candidate_digest=candidate_digest,
+            reference_digest=reference_digest,
+            output_receipt=output_receipt,
+        )
     results: List[CaseResult] = []
     status = "PASS"
     for case in golden.cases:
         try:
             outputs = candidate(case)
+            if isinstance(outputs, Mapping):
+                outputs = dict(outputs)
             if not isinstance(outputs, dict):
-                raise DiffEqError("candidate returned %s, expected Mapping" % type(outputs).__name__)
+                raise DiffEqError(
+                    "candidate returned %s, expected Mapping of tensors"
+                    % type(outputs).__name__
+                )
             missing = sorted(set(case.expected.keys()) - set(outputs.keys()))
             extra = sorted(set(outputs.keys()) - set(case.expected.keys()))
             if missing or extra:
@@ -452,7 +553,7 @@ def run_differential(
                     "case %s output names mismatch: missing=%s extra=%s"
                     % (case.case_id, missing, extra)
                 )
-            case_ok = True
+            case_status = "PASS"
             case_max = 0.0
             case_mismatch = 0
             details: List[str] = []
@@ -460,20 +561,21 @@ def run_differential(
                 ok, max_abs, mismatch_count, detail = compare_tensor(
                     outputs[name], case.expected[name], allows_nan=case.allows_nan
                 )
-                case_max = max(case_max, max_abs) if max_abs != float("inf") else float("inf")
+                if max_abs not in (float("inf"), float("-inf")):
+                    case_max = max(case_max, max_abs)
                 case_mismatch += mismatch_count
                 if not ok:
-                    case_ok = False
                     details.append("%s: %s" % (name, detail))
-            if case_ok:
-                results.append(CaseResult(case.case_id, "PASS", case_max, 0, ""))
+            if details:
+                case_status = "FAIL"
             else:
-                status = "FAIL"
-                results.append(
-                    CaseResult(case.case_id, "FAIL", case_max, case_mismatch, "; ".join(details))
-                )
+                case_status = "PASS"
+            status = _worse(status, case_status)
+            results.append(
+                CaseResult(case.case_id, case_status, case_max, case_mismatch, "; ".join(details))
+            )
         except Exception as exc:  # noqa: BLE001 - any candidate failure is ERROR
-            status = "ERROR"
+            status = _worse(status, "ERROR")
             results.append(
                 CaseResult(case.case_id, "ERROR", float("inf"), 0, "candidate raised: %s" % exc)
             )
@@ -492,18 +594,30 @@ def run_differential(
 
 def self_differential(golden_path: str, output_receipt: Optional[str] = None) -> GateResult:
     """The gate must pass itself: the reference adapter vs its own golden
-    vectors must be PASS with max_abs exactly 0.0 on every case. Any other
-    outcome is a defect of the gate or the golden set, never a candidate's
-    fault, and is recorded honestly."""
+    vectors must be PASS with max_abs exactly 0.0 on every case. Any failure
+    path (including a missing or corrupt golden) yields status ERROR with a
+    receipt, never an uncaught exception. A nonzero max_abs on a PASS
+    self-differential is itself a defect and is recorded as FAIL."""
     from szl_block_kv._diffeq_vectors import reference_adapter  # stdlib+torch only
 
+    try:
+        reference_digest = golden_reference_digest_of(golden_path)
+    except DiffEqError as exc:
+        return _error_receipt(
+            "self-differential digest read failed: %s" % exc,
+            golden_path=golden_path,
+            candidate_id=CANDIDATE_SELF_REFERENCE,
+            candidate_digest=None,
+            reference_digest=None,
+            output_receipt=output_receipt,
+        )
     result = run_differential(
         reference_adapter,
         golden_path=golden_path,
         candidate_id=CANDIDATE_SELF_REFERENCE,
         candidate_digest=None,
-        reference_digest=golden_reference_digest_of(golden_path),
-        output_receipt=output_receipt,
+        reference_digest=reference_digest,
+        output_receipt=None,  # single receipt write below, after the zero-check
     )
     if result.status == "PASS":
         not_zero = [r for r in result.results if r.max_abs != 0.0]
@@ -513,9 +627,9 @@ def self_differential(golden_path: str, output_receipt: Optional[str] = None) ->
             receipt["error"] = "self-differential PASS requires max_abs exactly 0.0; got %s" % [
                 (r.case_id, r.max_abs) for r in not_zero
             ]
-            if output_receipt:
-                write_receipt(receipt, output_receipt)
-            return GateResult(status="FAIL", receipt=receipt, results=result.results)
+            result = GateResult(status="FAIL", receipt=receipt, results=result.results)
+    if output_receipt:
+        write_receipt(result.receipt, output_receipt)
     return result
 
 

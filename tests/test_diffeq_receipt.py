@@ -101,3 +101,56 @@ def test_gate_receipt_into_chain(tmp_path):
 
 def test_format_version_constant():
     assert GOLDEN_FORMAT_VERSION == 1
+
+
+def test_fail_receipt_strict_json_roundtrip(tmp_path):
+    """Defect 8 regression: receipts must be strict-JSON-clean (no Infinity
+    or NaN literals) and parse through the estate strict loader."""
+    from szl_block_kv._diffeq import run_differential
+    from szl_block_kv._diffeq_vectors import reference_adapter
+
+    def wrong(case):
+        outputs = reference_adapter(case)
+        bad = outputs["out"].clone().float()
+        bad[..., 0] = bad[..., 0] + 1e-3
+        return {"out": bad.to(outputs["out"].dtype)}
+
+    path = tmp_path / "fail.json"
+    result = run_differential(
+        wrong,
+        golden_path=str(COMMITTED_GOLDEN),
+        candidate_id="strict-json-fail",
+        candidate_digest=None,
+        reference_digest=DEFAULT_REFERENCE_DIGEST,
+        output_receipt=str(path),
+    )
+    assert result.status == "FAIL"
+    text = path.read_text(encoding="utf-8")
+    assert "Infinity" not in text and "-Infinity" not in text and "NaN" not in text
+    records = strict_load_receipts(text)
+    assert records[0]["status"] == "FAIL"
+    assert records[0]["mismatch_count_total"] >= 1
+
+
+def test_error_receipt_strict_json(tmp_path):
+    """Defect 8 regression: an ERROR receipt (non-finite diagnostics) is
+    strict-JSON-clean and round-trips through the strict loader."""
+    from szl_block_kv._diffeq import run_differential
+
+    def boom(case):
+        raise RuntimeError("boom")
+
+    result = run_differential(
+        boom,
+        golden_path=str(COMMITTED_GOLDEN),
+        candidate_id="strict-json-error",
+        candidate_digest=None,
+        reference_digest=DEFAULT_REFERENCE_DIGEST,
+        output_receipt=str(tmp_path / "err.json"),
+    )
+    assert result.status == "ERROR"
+    text = (tmp_path / "err.json").read_text(encoding="utf-8")
+    assert "Infinity" not in text and "NaN" not in text
+    records = strict_load_receipts(text)
+    assert records[0]["status"] == "ERROR"
+

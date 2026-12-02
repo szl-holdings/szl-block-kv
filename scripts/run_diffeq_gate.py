@@ -7,8 +7,11 @@ Modes (mutually exclusive):
   --self-reference                    the reference adapter vs its own golden
   --candidate-module + factory flags  an injected candidate implementation
 
-Exit code 0 iff the verdict is PASS. FAIL and ERROR are nonzero (fail-closed):
-a red gate never promotes a kernel.
+Ordering (fail-closed): in candidate mode the golden set is fully verified
+(hashes + reference digest) BEFORE any candidate code is imported or
+executed. Exit code 0 iff the verdict is PASS; FAIL and ERROR are nonzero.
+Every failure path emits an ERROR receipt when --receipt is given; no
+failure escapes as an uncaught traceback.
 """
 from __future__ import annotations
 
@@ -22,9 +25,12 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "torch-ext"))
 
 from szl_block_kv._diffeq import (
+    RECEIPT_SCHEMA,
     DiffEqError,
+    load_golden,
     run_differential,
     self_differential,
+    write_receipt,
 )
 from szl_block_kv._diffeq_vectors import DEFAULT_REFERENCE_DIGEST
 
@@ -41,6 +47,30 @@ def load_candidate_factory(module_path: str, factory_name: str) -> Callable:
     return factory()
 
 
+def _error_exit(message: str, args, receipt_written: bool = False) -> int:
+    import datetime
+
+    import torch
+
+    receipt = {
+        "schema": RECEIPT_SCHEMA,
+        "status": "ERROR",
+        "when_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "torch_version": str(torch.__version__),
+        "error": message,
+        "golden_path": args.golden,
+        "candidate_id": getattr(args, "candidate_id", None) or "self-reference",
+        "reference_digest": args.reference_digest,
+    }
+    if args.receipt and not receipt_written:
+        try:
+            write_receipt(receipt, args.receipt)
+        except DiffEqError:
+            pass  # never mask the original failure with a receipt-write failure
+    print(json.dumps(receipt, indent=2, sort_keys=True))
+    return 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--golden", required=True, help="golden set directory (manifest.json + vectors.pt)")
@@ -55,22 +85,47 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     if args.self_reference:
+        # self_differential never raises: every failure is an ERROR GateResult
         result = self_differential(args.golden, output_receipt=args.receipt)
-    else:
-        if not args.candidate_module or not args.candidate_factory:
-            parser.error("--candidate-module and --candidate-factory are required for candidate mode")
+        print(json.dumps(result.receipt, indent=2, sort_keys=True))
+        return 0 if result.status == "PASS" else 1
+
+    if not args.candidate_module or not args.candidate_factory:
+        parser.error("--candidate-module and --candidate-factory are required for candidate mode")
+
+    # 1. verify golden integrity BEFORE any candidate code executes
+    try:
+        golden = load_golden(args.golden)
+        if args.reference_digest != golden.reference_digest:
+            raise DiffEqError(
+                "reference digest mismatch: requested %s but golden pins %s"
+                % (args.reference_digest, golden.reference_digest)
+            )
+    except DiffEqError as exc:
+        return _error_exit("golden pre-verification failed: %s" % exc, args)
+
+    # 2. only now import and execute candidate code
+    try:
         candidate = load_candidate_factory(args.candidate_module, args.candidate_factory)
-        result = run_differential(
-            candidate,
-            golden_path=args.golden,
-            candidate_id=args.candidate_id or args.candidate_module,
-            candidate_digest=args.candidate_digest,
-            reference_digest=args.reference_digest,
-            output_receipt=args.receipt,
-        )
+    except DiffEqError as exc:
+        return _error_exit("candidate load failed: %s" % exc, args)
+
+    # 3. run the gate
+    result = run_differential(
+        candidate,
+        golden_path=args.golden,
+        candidate_id=args.candidate_id or args.candidate_module,
+        candidate_digest=args.candidate_digest,
+        reference_digest=args.reference_digest,
+        output_receipt=args.receipt,
+    )
     print(json.dumps(result.receipt, indent=2, sort_keys=True))
     return 0 if result.status == "PASS" else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except DiffEqError as exc:
+        print("diffeq-gate: fail-closed error: %s" % exc, file=sys.stderr)
+        raise SystemExit(1)

@@ -137,6 +137,10 @@ def build_case_specs() -> List[Dict[str, Any]]:
               note="block 0 appears in both tables; seq 1's entry sits beyond "
                    "its active context (context_len 1 reads logical block 0 = "
                    "physical 1 only)"),
+        _case("s15-bfloat16", num_blocks=6, block_size=4, n_heads=2, d_head=4,
+              n_seqs=2, query_len=3, past_lens=[0, 2], tables=[[0], [1, 2]],
+              dtype=torch.bfloat16, seed=115,
+              note="bfloat16 regime (covers every dtype entry of the gate policy)"),
     ]
 
 
@@ -165,6 +169,15 @@ def materialize(spec: Dict[str, Any]) -> SimpleNamespace:
     for s, row in enumerate(spec["tables"]):
         for j, blk in enumerate(row):
             block_tables[s, j] = int(blk)
+    # fail-closed guard: no -1 padding entry may ever be READ within the
+    # active context of its sequence (paddings beyond context are inert)
+    for s in range(b):
+        for t in range(ctx[s]):
+            if int(block_tables[s, t // bs].item()) < 0:
+                raise DiffEqError(
+                    "case %s reads a -1 padding entry within its active context "
+                    "(seq %d, token %d)" % (spec["case_id"], s, t)
+                )
     slots: List[int] = []
     double_writes = 0
     seen_slots: set = set()
@@ -227,6 +240,17 @@ def reference_adapter(case: Any) -> Dict[str, torch.Tensor]:
         dtype=dtype,
     )
     reshape_and_cache(case.inputs["k"], case.inputs["v"], cache, case.inputs["slot_mapping"])
+    # defense in depth: refuse to execute if any padding entry would be read
+    bs = int(p["block_size"])
+    tables = case.inputs["block_tables"]
+    lens = case.inputs["context_lens"]
+    for s in range(tables.shape[0]):
+        for t in range(int(lens[s].item())):
+            if int(tables[s, t // bs].item()) < 0:
+                raise DiffEqError(
+                    "case %s would read a -1 padding entry within context"
+                    % case.params.get("case_id")
+                )
     out = paged_attn(
         case.inputs["q"],
         cache,
@@ -265,12 +289,19 @@ def generate_vectors(
         expected = reference(case)
         if not expected:
             raise DiffEqError("case %s produced no expected outputs" % spec["case_id"])
-        case_sha = canonical_case_sha256(case.case_id, expected)
+        case_sha = canonical_case_sha256(case.case_id, case.inputs, case.params, expected)
         cases_meta[case.case_id] = {
             "case_sha256": case_sha,
+            "input_names": sorted(case.inputs.keys()),
             "output_names": sorted(expected.keys()),
-            "dtypes": {name: str(t.dtype) for name, t in expected.items()},
-            "shapes": {name: list(t.shape) for name, t in expected.items()},
+            "dtypes": {
+                **{name: str(t.dtype) for name, t in case.inputs.items()},
+                **{name: str(t.dtype) for name, t in expected.items()},
+            },
+            "shapes": {
+                **{name: list(t.shape) for name, t in case.inputs.items()},
+                **{name: list(t.shape) for name, t in expected.items()},
+            },
             "params": case.params,
             "allows_nan": case.allows_nan,
         }
@@ -283,11 +314,14 @@ def generate_vectors(
                 "params": case.params,
             }
         )
-    # canonical stream over expected tensors, spec order, sorted tensor names
-    from szl_block_kv._diffeq import canonical_tensor_bytes
+    # canonical stream over params + inputs + expected, spec order, sorted names
+    from szl_block_kv._diffeq import canonical_tensor_bytes, _params_json
 
     stream = hashlib.sha256()
     for payload in cases_payload:
+        stream.update(_params_json(payload["params"]))
+        for name in sorted(payload["inputs"].keys()):
+            stream.update(canonical_tensor_bytes(payload["case_id"], name, payload["inputs"][name]))
         for name in sorted(payload["expected"].keys()):
             stream.update(canonical_tensor_bytes(payload["case_id"], name, payload["expected"][name]))
     blob = {
@@ -305,6 +339,7 @@ def generate_vectors(
         "schema": "szl.diffeq.golden.manifest.v1",
         "format_version": GOLDEN_FORMAT_VERSION,
         "reference_digest": reference_digest,
+        "torch_version": str(torch.__version__),
         "generator": "szl_block_kv._diffeq_vectors.generate_vectors",
         "case_count": len(cases_payload),
         "vectors_sha256": vectors_sha,
