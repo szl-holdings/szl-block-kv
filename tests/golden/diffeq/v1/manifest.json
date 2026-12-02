@@ -1,0 +1,494 @@
+{
+  "canonical_stream_sha256": "fc0bfdbac30d63666f91cff01d4e2b8c76f8d5b5582b7db4a90b70dafc6ee02b",
+  "case_count": 14,
+  "cases": {
+    "s01-min-single-element": {
+      "allows_nan": false,
+      "case_sha256": "acabef61e101318afd913e0f9a1bb3d5e1556173a16fb2484a5f1e389bd3c697",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 1,
+        "case_id": "s01-min-single-element",
+        "d_head": 1,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 1,
+        "n_seqs": 1,
+        "note": "smallest legal cache, single element",
+        "num_blocks": 1,
+        "past_lens": [
+          0
+        ],
+        "query_len": 1,
+        "seed": 101
+      },
+      "shapes": {
+        "out": [
+          1,
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    "s02-tiny": {
+      "allows_nan": false,
+      "case_sha256": "0f0a2236131bed31fb33c5d944416860df2decb92cde56dfba2044fcae176f08",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 2,
+        "case_id": "s02-tiny",
+        "d_head": 2,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 1,
+        "n_seqs": 1,
+        "note": "tiny single page",
+        "num_blocks": 2,
+        "past_lens": [
+          0
+        ],
+        "query_len": 1,
+        "seed": 102
+      },
+      "shapes": {
+        "out": [
+          1,
+          1,
+          1,
+          2
+        ]
+      }
+    },
+    "s03-single-page": {
+      "allows_nan": false,
+      "case_sha256": "3b24386d730ce64ee85187922f3572b3195608f214a32f7463573278ea314552",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 8,
+        "case_id": "s03-single-page",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 2,
+        "n_seqs": 2,
+        "note": "two sequences, one page each, within-page",
+        "num_blocks": 4,
+        "past_lens": [
+          0,
+          0
+        ],
+        "query_len": 3,
+        "seed": 103
+      },
+      "shapes": {
+        "out": [
+          2,
+          2,
+          3,
+          4
+        ]
+      }
+    },
+    "s04-page-boundary-cross": {
+      "allows_nan": false,
+      "case_sha256": "a587f9c3356e093f10782833f0c8c1f91d4ecba83df33cf3ad4d935d8589834d",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 8,
+        "case_id": "s04-page-boundary-cross",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 2,
+        "n_seqs": 1,
+        "note": "context crosses the page boundary at token 8",
+        "num_blocks": 8,
+        "past_lens": [
+          7
+        ],
+        "query_len": 4,
+        "seed": 104
+      },
+      "shapes": {
+        "out": [
+          1,
+          2,
+          4,
+          4
+        ]
+      }
+    },
+    "s05-multi-page": {
+      "allows_nan": false,
+      "case_sha256": "da5b534d4e33224e8efcf6b3e5fe6e221a81b663b7680c2c64e01880428581f5",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s05-multi-page",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 2,
+        "n_seqs": 1,
+        "note": "context spans three pages exactly",
+        "num_blocks": 16,
+        "past_lens": [
+          10
+        ],
+        "query_len": 2,
+        "seed": 105
+      },
+      "shapes": {
+        "out": [
+          1,
+          2,
+          2,
+          4
+        ]
+      }
+    },
+    "s06-repeated-block-indices": {
+      "allows_nan": false,
+      "case_sha256": "4d86d7803069f6adabd10c69a4fa34d00ad5f839f41d5800944ea4f756660b02",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s06-repeated-block-indices",
+        "d_head": 4,
+        "double_writes": 2,
+        "dtype": "torch.float32",
+        "n_heads": 2,
+        "n_seqs": 1,
+        "note": "logical block 1 repeats physical block 0; slots 0,1 are written twice (last write wins) - pinned honestly",
+        "num_blocks": 4,
+        "past_lens": [
+          4
+        ],
+        "query_len": 2,
+        "seed": 106
+      },
+      "shapes": {
+        "out": [
+          1,
+          2,
+          2,
+          4
+        ]
+      }
+    },
+    "s07-noncontiguous-blocks": {
+      "allows_nan": false,
+      "case_sha256": "92dbc160b68523fa8ab50c985f8137ee825d0a78bdfa251ac347c5f298c20e37",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s07-noncontiguous-blocks",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 1,
+        "n_seqs": 1,
+        "note": "physical page 1 skipped; logical blocks noncontiguous",
+        "num_blocks": 4,
+        "past_lens": [
+          5
+        ],
+        "query_len": 3,
+        "seed": 107
+      },
+      "shapes": {
+        "out": [
+          1,
+          1,
+          3,
+          4
+        ]
+      }
+    },
+    "s08-multi-seq-unequal": {
+      "allows_nan": false,
+      "case_sha256": "7d9ccba58cc5ec8fed5bd85ff19a7b88f14adf1c24c06a54eff4f893ec479b45",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s08-multi-seq-unequal",
+        "d_head": 8,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 4,
+        "n_seqs": 3,
+        "note": "unequal context lengths across the batch",
+        "num_blocks": 12,
+        "past_lens": [
+          0,
+          4,
+          8
+        ],
+        "query_len": 2,
+        "seed": 108
+      },
+      "shapes": {
+        "out": [
+          3,
+          4,
+          2,
+          8
+        ]
+      }
+    },
+    "s09-float64": {
+      "allows_nan": false,
+      "case_sha256": "4411bb1666a7ed91910c3805d2657d7c109b638fc507461088da368314cd0169",
+      "dtypes": {
+        "out": "torch.float64"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s09-float64",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float64",
+        "n_heads": 2,
+        "n_seqs": 2,
+        "note": "float64 regime",
+        "num_blocks": 6,
+        "past_lens": [
+          0,
+          2
+        ],
+        "query_len": 3,
+        "seed": 109
+      },
+      "shapes": {
+        "out": [
+          2,
+          2,
+          3,
+          4
+        ]
+      }
+    },
+    "s10-float16": {
+      "allows_nan": false,
+      "case_sha256": "5b1082d8ea30a788d07bce8076bea3e4e6da05b37ee840a8c4367339a0b3b338",
+      "dtypes": {
+        "out": "torch.float16"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s10-float16",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float16",
+        "n_heads": 2,
+        "n_seqs": 2,
+        "note": "float16 regime",
+        "num_blocks": 6,
+        "past_lens": [
+          0,
+          2
+        ],
+        "query_len": 3,
+        "seed": 110
+      },
+      "shapes": {
+        "out": [
+          2,
+          2,
+          3,
+          4
+        ]
+      }
+    },
+    "s11-random-multipage": {
+      "allows_nan": false,
+      "case_sha256": "00c888b0c6d80b1ae21b6aa28a654edd1254a92d606bfaf40c928f31392d6686",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 8,
+        "case_id": "s11-random-multipage",
+        "d_head": 8,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 3,
+        "n_seqs": 2,
+        "note": "larger seeded regime, boundary crossings",
+        "num_blocks": 24,
+        "past_lens": [
+          13,
+          3
+        ],
+        "query_len": 5,
+        "seed": 111
+      },
+      "shapes": {
+        "out": [
+          2,
+          3,
+          5,
+          8
+        ]
+      }
+    },
+    "s12-wide-heads-deep-cache": {
+      "allows_nan": false,
+      "case_sha256": "4fe1d174cc73b8273b421a34188d0bf896a279d4f4f8fe4c1854f906bcc63bfe",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s12-wide-heads-deep-cache",
+        "d_head": 16,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 4,
+        "n_seqs": 1,
+        "note": "wide heads, six-page deep cache",
+        "num_blocks": 32,
+        "past_lens": [
+          17
+        ],
+        "query_len": 6,
+        "seed": 112
+      },
+      "shapes": {
+        "out": [
+          1,
+          4,
+          6,
+          16
+        ]
+      }
+    },
+    "s13-shuffled-pages": {
+      "allows_nan": false,
+      "case_sha256": "ec0c715ea59576cb60e276ba33528112966ce81f243866f9ee0b3edc714a0922",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s13-shuffled-pages",
+        "d_head": 16,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 2,
+        "n_seqs": 1,
+        "note": "physical pages read in shuffled order (mirrors the repo shuffled-pages contract test)",
+        "num_blocks": 4,
+        "past_lens": [
+          0
+        ],
+        "query_len": 8,
+        "seed": 113
+      },
+      "shapes": {
+        "out": [
+          1,
+          2,
+          8,
+          16
+        ]
+      }
+    },
+    "s14-shared-block-across-seqs": {
+      "allows_nan": false,
+      "case_sha256": "1af462058e8598c7d704eac00782a4f57062dd00b5278f7873a2f6088ee95c5f",
+      "dtypes": {
+        "out": "torch.float32"
+      },
+      "output_names": [
+        "out"
+      ],
+      "params": {
+        "block_size": 4,
+        "case_id": "s14-shared-block-across-seqs",
+        "d_head": 4,
+        "double_writes": 0,
+        "dtype": "torch.float32",
+        "n_heads": 1,
+        "n_seqs": 2,
+        "note": "block 0 appears in both tables; seq 1's entry sits beyond its active context (context_len 1 reads logical block 0 = physical 1 only)",
+        "num_blocks": 4,
+        "past_lens": [
+          0,
+          0
+        ],
+        "query_len": 1,
+        "seed": 114
+      },
+      "shapes": {
+        "out": [
+          2,
+          1,
+          1,
+          4
+        ]
+      }
+    }
+  },
+  "format_version": 1,
+  "generator": "szl_block_kv._diffeq_vectors.generate_vectors",
+  "reference_digest": "b7804eaf77f0c076ec6407adce365f1362c3ccd5",
+  "schema": "szl.diffeq.golden.manifest.v1",
+  "vectors_sha256": "0fcef05ed4d6891a3d41f625a67daf180f99756d686ce1f7319fe2755c06850b"
+}
