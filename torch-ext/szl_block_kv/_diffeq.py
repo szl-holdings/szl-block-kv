@@ -93,9 +93,11 @@ def canonical_tensor_bytes(case_id: str, tensor_name: str, tensor: torch.Tensor)
             % (case_id, tensor_name, type(tensor).__name__)
         )
     contiguous = tensor.detach().to("cpu").contiguous()
-    # raw little-endian byte view: dtype-agnostic (numpy has no bfloat16),
-    # and byte-identical to numpy tobytes() for every numpy-supported dtype
-    raw = contiguous.reshape(-1).view(torch.uint8).numpy().tobytes()
+    # raw little-endian byte stream, dtype-agnostic (bfloat16 has no numpy
+    # dtype) and numpy-FREE (torch CI images may ship without the numpy
+    # bridge): view as uint8 and materialize bytes directly from torch -
+    # byte-identical to numpy tobytes() for every numpy-supported dtype
+    raw = bytes(contiguous.reshape(-1).view(torch.uint8).tolist())
     return _metadata_json(case_id, tensor_name, contiguous) + raw
 
 
