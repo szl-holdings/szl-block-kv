@@ -91,3 +91,27 @@ def test_golden_set_untouched_by_bench():
     adv_run.run_all()
     after = {rel: _sha(REPO / rel) for rel in GOLDEN_FILES}
     assert before == after
+
+
+def test_candidate_output_names_must_match_reference(monkeypatch):
+    # Synthetic scalars isolate mapping admission from the tensor comparator.
+    monkeypatch.setattr(adv_run, "_digest", lambda _id, values: repr(sorted(values.items())))
+    monkeypatch.setattr(
+        adv_run, "compare_tensor",
+        lambda a, b, **_kw: (a == b, 0.0 if a == b else 1.0, int(a != b), None),
+    )
+    probe = adv_cases.Probe(
+        "names", "test-only", 1, "synthetic output mapping",
+        build_case=lambda: None, run_case=lambda _: {"out": 1},
+    )
+    exact = {"out": 1}
+    extra = {"out": 1, "unexpected": 2}
+    missing = {}
+    for first, second in ((exact, exact), (extra, extra), (extra, exact),
+                          (exact, extra), (missing, exact), (exact, missing)):
+        outputs = iter((first, second))
+        record = adv_run._run_probe(probe, lambda _: next(outputs))
+        expected = first == exact and second == exact
+        assert record["ok"] is expected
+        if not expected:
+            assert record["error"] == "candidate output names do not match the pinned reference"

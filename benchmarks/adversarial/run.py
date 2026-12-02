@@ -132,6 +132,11 @@ def _run_probe(probe: adv_cases.Probe, candidate: Optional[Callable[..., Dict[st
         c2 = _candidate_once()
         t4 = time.perf_counter()
         record["cand_ms"] = ((t3 - t2) + (t4 - t3)) / 2.0 * 1000.0
+        # Validate both candidate runs before mutation controls or tensor comparison.
+        if any(not isinstance(outputs, dict) or set(outputs) != set(ref)
+               for outputs in (c1, c2)):
+            record["error"] = "candidate output names do not match the pinned reference"
+            return record
         if probe.mutate is not None:
             c1 = probe.mutate(c1)
             c2 = probe.mutate(c2)
