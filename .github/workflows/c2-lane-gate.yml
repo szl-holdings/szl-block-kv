@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# C-2 lane naming gate. test_branch_name_is_c2 asserts a C-2 lane PR's head ref
+# starts with c-2-; that can never hold on main or on non-lane PRs, so it is
+# NOT part of the general kernel-smoke run (pytest tests/). It runs here, only
+# on c-2-* lane PRs, and fails hard there. tests/test_lane_gate_wiring.py
+# guards this wiring.
+name: c2-lane-gate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  c2-lane-gate:
+    name: c2 lane gate
+    if: startsWith(github.head_ref, 'c-2-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          check-latest: false
+
+      - name: Install pytest
+        run: python -m pip install pytest
+
+      - name: Run C-2 lane naming gate
+        run: python -m pytest lane_gates/c2 -q --tb=short

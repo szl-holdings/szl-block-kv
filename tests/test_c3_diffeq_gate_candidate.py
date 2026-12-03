@@ -35,11 +35,6 @@ from szl_block_kv._diffeq import self_differential  # noqa: E402
 GOLDEN = REPO / "tests" / "golden" / "diffeq" / "v1"
 CANDIDATE = REPO / "candidates" / "torch_paged_attn_v1.py"
 CLI = REPO / "scripts" / "run_diffeq_gate.py"
-C3_ALLOWED_PREFIXES = (
-    "candidates/",
-    "docs/candidates/",
-    "tests/test_c3_",
-)
 
 
 def _load_candidate():
@@ -257,33 +252,8 @@ def test_c1_core_file_pins_preserved():
     scope.test_c1_core_files_unmodified()
 
 
-def _git(args):
-    return subprocess.run(["git"] + args, cwd=str(REPO), capture_output=True, text=True)
 
-
-def test_c3_branch_name_and_scope():
-    head_ref = os.environ.get("GITHUB_HEAD_REF")
-    if head_ref:
-        assert head_ref.startswith("c-3-"), head_ref
-    else:
-        branch = _git(["rev-parse", "--abbrev-ref", "HEAD"])
-        name = branch.stdout.strip() if branch.returncode == 0 else ""
-        if name == "HEAD":
-            pytest.skip("detached HEAD without GITHUB_HEAD_REF")
-        assert name.startswith("c-3-"), name
-    ref = _git(["rev-parse", "--verify", "origin/c-2-adversarial-docs"])
-    if ref.returncode != 0:
-        pytest.skip(
-            "origin/c-2-adversarial-docs unavailable (shallow CI checkout); "
-            "the C-1 file-hash pins are still enforced by test_c1_core_file_pins_preserved"
-        )
-    diff = _git(["diff", "--name-only", "origin/c-2-adversarial-docs"])
-    assert diff.returncode == 0
-    changed = [line for line in diff.stdout.splitlines() if line]
-    untracked = _git(["ls-files", "--others", "--exclude-standard"])
-    assert untracked.returncode == 0
-    changed += [line for line in untracked.stdout.splitlines() if line]
-    assert changed, "C-3 must change at least its own files"
-    for path in changed:
-        allowed = any(path.startswith(prefix) for prefix in C3_ALLOWED_PREFIXES) or path == "tests/c2/test_branch_scope.py"
-        assert allowed, "out-of-scope change on the C-3 lane: %s" % path
+# test_c3_branch_name_and_scope lives in lane_gates/c3/test_branch_name_is_c3.py:
+# it is a lane-PR naming/scope gate (head ref must start with c-3-) that can
+# never hold on main, so it runs only from the lane-gate workflow on c-3-*
+# lane PRs. tests/test_lane_gate_wiring.py guards that move.
