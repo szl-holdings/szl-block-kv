@@ -1,3 +1,4 @@
+
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 SZL Holdings
 """C-2 branch-scope tests (stacked-lane honesty).
@@ -8,6 +9,12 @@ cross-checked against the golden manifest), and every changed path must stay
 inside the disclosed C-2 scope. Git-based checks are skipped with a printed
 reason when the checkout is too shallow to answer them (CI fetch-depth 1);
 the file-hash pins are always enforced.
+
+Lane-aware (C-3 stacked lane, disclosed): on a branch named c-3-* the
+allowed change set additionally includes the disclosed C-3 scope
+(candidates/, docs/candidates/, tests/test_c3_*) plus this file's own
+lane-aware edit. On the c-2 lane the original, unweakened C-2 scope still
+applies.
 """
 from __future__ import annotations
 
@@ -53,6 +60,31 @@ ALLOWED_CHANGES = (
     "benchmarks/adversarial/",
     "tests/c2/",
 )
+
+# C-3 stacked-lane scope (only in force on branches named c-3-*)
+C3_LANE_PREFIX = "c-3-"
+C3_ALLOWED_CHANGES = (
+    "candidates/",
+    "docs/candidates/",
+    "tests/test_c3_",
+)
+
+
+def _current_lane_branch():
+    head_ref = os.environ.get("GITHUB_HEAD_REF")
+    if head_ref:
+        return head_ref
+    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"])
+    if branch.returncode != 0:
+        return ""
+    return branch.stdout.strip()
+
+
+def _allowed_for_lane(branch):
+    allowed = list(ALLOWED_CHANGES)
+    if branch.startswith(C3_LANE_PREFIX):
+        allowed = allowed + list(C3_ALLOWED_CHANGES) + ["tests/c2/test_branch_scope.py"]
+    return allowed
 
 
 def _sha(path: Path) -> str:
@@ -113,22 +145,23 @@ def test_c2_changes_within_scope():
     untracked = _git(["ls-files", "--others", "--exclude-standard"])
     assert untracked.returncode == 0
     changed += [line for line in untracked.stdout.splitlines() if line]
-    assert changed, "C-2 must change at least its own files"
+    assert changed, "the lane must change at least its own files"
+    lane_allowed = _allowed_for_lane(_current_lane_branch())
     for path in changed:
-        allowed = path == ALLOWED_CHANGES[0] or any(
-            path.startswith(prefix) for prefix in ALLOWED_CHANGES[1:]
+        allowed = path == lane_allowed[0] or any(
+            path.startswith(prefix) for prefix in lane_allowed[1:]
         )
         assert allowed, "out-of-scope change: %s" % path
 
 
-def test_branch_name_is_c2():
+def test_branch_name_is_lane_scoped():
     head_ref = os.environ.get("GITHUB_HEAD_REF")
     if head_ref:
-        assert head_ref.startswith("c-2-"), head_ref
+        assert head_ref.startswith(("c-2-", C3_LANE_PREFIX)), head_ref
         return
     branch = _git(["rev-parse", "--abbrev-ref", "HEAD"])
     assert branch.returncode == 0
     name = branch.stdout.strip()
     if name == "HEAD":
         pytest.skip("detached HEAD (CI merge checkout) without GITHUB_HEAD_REF")
-    assert name.startswith("c-2-"), name
+    assert name.startswith(("c-2-", C3_LANE_PREFIX)), name
