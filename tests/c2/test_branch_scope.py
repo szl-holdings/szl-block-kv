@@ -121,6 +121,9 @@ def test_c2_changes_within_scope():
         assert allowed, "out-of-scope change: %s" % path
 
 
+DEFAULT_BRANCH = "main"  # repository default branch; update consciously if it ever changes
+
+
 def test_branch_name_is_c2():
     head_ref = os.environ.get("GITHUB_HEAD_REF")
     if head_ref:
@@ -131,4 +134,12 @@ def test_branch_name_is_c2():
     name = branch.stdout.strip()
     if name == "HEAD":
         pytest.skip("detached HEAD (CI merge checkout) without GITHUB_HEAD_REF")
+    if name == DEFAULT_BRANCH:
+        # Merged state: the C-2 lane content now lives on the default branch,
+        # so the propose-phase branch-name check no longer applies there.
+        # Any other non-c-2 branch name still fails closed below.
+        pytest.skip(
+            "lane merged to the repository default branch (%s); "
+            "propose-phase branch-name check does not apply" % DEFAULT_BRANCH
+        )
     assert name.startswith("c-2-"), name
