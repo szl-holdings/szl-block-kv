@@ -12,7 +12,6 @@ the file-hash pins are always enforced.
 from __future__ import annotations
 
 import hashlib
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -121,14 +120,8 @@ def test_c2_changes_within_scope():
         assert allowed, "out-of-scope change: %s" % path
 
 
-def test_branch_name_is_c2():
-    head_ref = os.environ.get("GITHUB_HEAD_REF")
-    if head_ref:
-        assert head_ref.startswith("c-2-"), head_ref
-        return
-    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"])
-    assert branch.returncode == 0
-    name = branch.stdout.strip()
-    if name == "HEAD":
-        pytest.skip("detached HEAD (CI merge checkout) without GITHUB_HEAD_REF")
-    assert name.startswith("c-2-"), name
+
+# test_branch_name_is_c2 lives in lane_gates/c2/test_branch_name_is_c2.py: it
+# is a lane-PR naming gate (head ref must start with c-2-) that can never hold
+# on main, so it runs only from the c2-lane-gate workflow on c-2-* lane PRs.
+# tests/test_lane_gate_wiring.py guards that move.
