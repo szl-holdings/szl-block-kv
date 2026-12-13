@@ -19,6 +19,10 @@ Canonical GitHub source for `SZLHOLDINGS/szl-block-kv`.
 Doctrine v11. **Λ = Conjecture 1 OPEN** (advisory; uniqueness unproven).
 
 <!-- SZL-KERNEL-STATUS:import-LIVE:START -->
+## Scope and data boundary
+
+Clinical scope and accepted data types are UNKNOWN. The excerpt does not state that the repository is non-clinical or define a patient-data, PHI, clinical-record, or synthetic-only boundary.
+
 ## Status
 
 > **STATUS: import-LIVE** on CPU (`torch_gather` / Kernel Hub `get_kernel`). Triton page kernel is **UNAVAILABLE**.
@@ -234,6 +238,14 @@ Leader row: FlashAttention-4 (arXiv 2603.05451 - portability across GPU generati
 - Capability flags describe PORTABILITY only: what the backend can run, never a correctness input.
 
 What-NOT: no kernel launches, no benchmarking of its own, no speedup claim, no fused/compiled kernel (the probe reports it honestly per machine), no cross-GPU performance table. Lambda = Conjecture 1 OPEN.
+
+## What this is NOT
+
+- It is not a rehost of vLLM or kernels-community/paged-attention, and it is distinct from a11oy MODELED H2O eviction.
+- It does not provide an available GPU/Triton page kernel; v0 is a labeled torch gather over a block table.
+- It makes no speedup, tokens/s, or joules claim.
+- It does not establish uniqueness: Λ = Conjecture 1 is OPEN and advisory.
+- It does not treat a reachable Kernel Hub repository as proof that a build matches a source commit, and it claims no immutable-pin rerun of the historical Hub load.
 
 ## License
 
