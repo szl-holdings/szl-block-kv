@@ -36,6 +36,18 @@ Clinical scope and accepted data types are UNKNOWN. The excerpt does not state t
 
 v0 is a **labeled torch gather** over a block table. GPU paged Triton is **UNAVAILABLE**. **No speedup claim.**
 
+## Where to get the kernel
+
+Use the [Kernel Hub release](https://huggingface.co/kernels/SZLHOLDINGS/szl-block-kv)
+or the reviewed source in [torch-ext/szl_block_kv](torch-ext/szl_block_kv).
+Follow the [revision and verification instructions](hf/README.md) before loading remote code.
+
+The yanked PyPI wheel for `szl-block-kv==0.1.0` reserved the name. Its initializer
+defines a version but contains no cache implementation. A matching version string
+alone cannot identify a usable kernel. The root `pyproject.toml` is marked
+`Private :: Do Not Upload` under the
+[organization package policy](https://github.com/szl-holdings/szl-org-health/blob/main/governance/pypi/pypi-packages.v1.json).
+
 ## Invariant-keyed blocks
 
 A paged-KV block addressed by its token content alone is reusable by any request
